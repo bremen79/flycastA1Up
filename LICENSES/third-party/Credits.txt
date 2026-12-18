@@ -1,0 +1,11 @@
+Portions of this software are copyright © 1996–2026 The FreeType Project (www.freetype.org). All rights reserved.
+Roboto Medium, Copyright 2011 Google Inc. All Rights Reserved. Apache License 2.0.
+Roboto Bold and Font Awesome Free fonts are licensed under SIL OFL 1.1.
+Dolphin Emulator Project logging code, Copyright 2009 and 2015 Dolphin Emulator Project. GPLv2 or later.
+picoTCP uses the GPL version 3 option for the combined build.
+The libjuice sources under the Mozilla Public License 2.0 are in core/deps/libjuice of the corresponding source archive distributed with this release.
+
+MAME-derived ROM information in core/hw/naomi/naomi_roms.cpp and naomi_roms.h
+Source https://github.com/mamedev/mame
+Copyright holders Samuele Zannoli, R. Belmont, ElSemi, David Haywood, Angelo Salese, Olivier Galibert, MetalliC
+GNU Lesser General Public License version 2.1 or later. See LICENSES/LGPL-2.1.txt.
