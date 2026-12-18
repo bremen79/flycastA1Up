@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
 	Ugly, hacky, bad code
 	It decodes sh4 opcodes too
@@ -951,7 +952,7 @@ void dec_updateBlockCycles(RuntimeBlockInfo *block, u16 op)
 	block->guest_cycles += cycleCounter.countCycles(op);
 }
 
-bool dec_DecodeBlock(RuntimeBlockInfo* rbi,u32 max_cycles)
+bool dec_DecodeBlock(RuntimeBlockInfo* rbi, u32 max_cycles, bool speculative)
 {
 	blk=rbi;
 	state_Setup(blk->vaddr, blk->fpu_cfg);
@@ -989,7 +990,8 @@ bool dec_DecodeBlock(RuntimeBlockInfo* rbi,u32 max_cycles)
 						{
 							// We need to know FPSCR to compile the block, so let the exception handler run first
 							// as it may change the fp registers
-							Do_Exception(Sh4cntx.pc, Sh4Ex_FpuDisabled);
+							if (!speculative)
+								Do_Exception(Sh4cntx.pc, Sh4Ex_FpuDisabled);
 							return false;
 						}
 						blk->has_fpu_op = true;

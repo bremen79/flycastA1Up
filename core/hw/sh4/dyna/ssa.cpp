@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
     Created on: Jun 5, 2019
 
@@ -20,6 +21,8 @@
  */
 #include "build.h"
 #if FEAT_SHREC != DYNAREC_NONE
+#include <algorithm>
+#include <vector>
 #include "blockmanager.h"
 #include "ssa.h"
 #include "decoder.h"
@@ -246,7 +249,7 @@ bool SSAOptimizer::ExecuteConstOp(shil_opcode* op)
 			{
 				u64 res =  op->op == shop_div32u ? shil_opcl_div32u::f1::impl(rs1, rs2, rs3) : shil_opcl_div32s::f1::impl(rs1, rs2, rs3);
 				rd = (u32)res;
-				constprop_values[RegValue(op->rd, 1)] = res >> 32;
+				setConstant(RegValue(op->rd, 1), res >> 32);
 
 				shil_param op2_rd =  shil_param((Sh4RegType)(op->rd._reg + 1));
 				op2_rd.version[0] = op->rd.version[1];
@@ -373,7 +376,7 @@ bool SSAOptimizer::ExecuteConstOp(shil_opcode* op)
 				shil_opcl_fsca::fsca_table::impl(tmp, rs1);
 				rd = reinterpret_cast<u32&>(tmp[0]);
 				u32 rd_1 = reinterpret_cast<u32&>(tmp[1]);
-				constprop_values[RegValue(op->rd, 1)] = rd_1;
+				setConstant(RegValue(op->rd, 1), rd_1);
 
 				shil_param op2_rd =  shil_param((Sh4RegType)(op->rd._reg + 1));
 				op2_rd.version[0] = op->rd.version[1];
@@ -409,9 +412,9 @@ bool SSAOptimizer::ExecuteConstOp(shil_opcode* op)
 			break;
 		}
 
-		constprop_values[RegValue(op->rd)] = rd;
+		setConstant(RegValue(op->rd), rd);
 		if (op->rd2.is_r32())
-			constprop_values[RegValue(op->rd2)] = rd2;
+			setConstant(RegValue(op->rd2), rd2);
 		ReplaceByMov32(*op, rd);
 
 		return true;
@@ -424,6 +427,7 @@ bool SSAOptimizer::ExecuteConstOp(shil_opcode* op)
 
 void SSAOptimizer::ConstPropPass()
 {
+	invalidateConstants();
 	for (opnum = 0; opnum < (int)block->oplist.size(); opnum++)
 	{
 		shil_opcode& op = block->oplist[opnum];
@@ -439,41 +443,25 @@ void SSAOptimizer::ConstPropPass()
 
 		if (op.op == shop_ifb)
 		{
-			constprop_values.clear();
+			invalidateConstants();
 		}
 		else if (op.op == shop_sync_sr)
 		{
-			for (auto it = constprop_values.begin(); it != constprop_values.end(); )
-			{
-				Sh4RegType reg = it->first.get_reg();
-				if (reg == reg_sr_status || (reg >= reg_r0 && reg <= reg_r7)
-						|| (reg >= reg_r0_Bank && reg <= reg_r7_Bank))
-					it = constprop_values.erase(it);
-				else
-					it++;
-			}
+			constants[reg_sr_status].version = ~0u;
+			for (int i = reg_r0; i <= reg_r7; ++i)
+				constants[i].version = ~0u;
+			for (int i = reg_r0_Bank; i <= reg_r7_Bank; ++i)
+				constants[i].version = ~0u;
 		}
 		else if (op.op == shop_div1)
 		{
-			for (auto it = constprop_values.begin(); it != constprop_values.end(); )
-			{
-				Sh4RegType reg = it->first.get_reg();
-				if (reg == reg_sr_status)
-					it = constprop_values.erase(it);
-				else
-					it++;
-			}
+			constants[reg_sr_status].version = ~0u;
 		}
 		else if (op.op == shop_sync_fpscr)
 		{
-			for (auto it = constprop_values.begin(); it != constprop_values.end(); )
-			{
-				Sh4RegType reg = it->first.get_reg();
-				if (reg == reg_fpscr || reg == reg_old_fpscr || (reg >= reg_fr_0 && reg <= reg_xf_15))
-					it = constprop_values.erase(it);
-				else
-					it++;
-			}
+			constants[reg_fpscr].version = constants[reg_old_fpscr].version = ~0u;
+			for (int i = reg_fr_0; i <= reg_xf_15; ++i)
+				constants[i].version = ~0u;
 		}
 		else if (op.op == shop_readm || op.op == shop_writem)
 		{
@@ -516,7 +504,7 @@ void SSAOptimizer::ConstPropPass()
 							break;
 						}
 						ReplaceByMov32(op, v);
-						constprop_values[RegValue(op.rd)] = v;
+						setConstant(RegValue(op.rd), v);
 					}
 				}
 			}
@@ -587,7 +575,7 @@ void SSAOptimizer::ConstPropPass()
 void SSAOptimizer::DeadCodeRemovalPass()
 {
 	u32 last_versions[sh4_reg_count];
-	std::set<RegValue> uses;
+	VersionSet uses;
 
 	memset(last_versions, -1, sizeof(last_versions));
 	for (int opnum = (int)block->oplist.size() - 1; opnum >= 0; opnum--)
@@ -648,7 +636,7 @@ void SSAOptimizer::DeadCodeRemovalPass()
 				else
 				{
 					verify(op.rd.version[i] < last_versions[op.rd._reg + i]);
-					if (uses.find(RegValue(op.rd, i)) != uses.end())
+					if (uses.contains(RegValue(op.rd, i)))
 					{
 						unused_rd = false;
 					}
@@ -670,7 +658,7 @@ void SSAOptimizer::DeadCodeRemovalPass()
 				else
 				{
 					verify(op.rd2.version[i] < last_versions[op.rd2._reg + i]);
-					if (uses.find(RegValue(op.rd2, i)) != uses.end())
+					if (uses.contains(RegValue(op.rd2, i)))
 					{
 						unused_rd = false;
 					}
@@ -793,7 +781,17 @@ void SSAOptimizer::SimplifyExpressionPass()
 
 void SSAOptimizer::DeadRegisterPass()
 {
-	std::map<RegValue, RegValue> aliases;		// (dest reg, version) -> (source reg, version)
+	// These short lists must stay in register/version order because each
+	// replacement edits the block seen by the next alias. Borrow only
+	// empty storage so nested optimizations have independent lists.
+	using Alias = std::pair<RegValue, RegValue>;
+	static thread_local std::vector<Alias> scratch;
+	std::vector<Alias> aliases;
+	aliases.swap(scratch);
+	auto find = [&](const RegValue& key) {
+		return std::lower_bound(aliases.begin(), aliases.end(), key,
+				[](const Alias& a, const RegValue& b) { return a.first < b; });
+	};
 
 	// Find aliases
 	for (shil_opcode& op : block->oplist)
@@ -803,19 +801,21 @@ void SSAOptimizer::DeadRegisterPass()
 		{
 			RegValue dest_reg(op.rd);
 			RegValue src_reg(op.rs1);
-			auto it = aliases.find(src_reg);
-			if (it != aliases.end())
-				// use the final value if the src is itself aliased
-				aliases[dest_reg] = it->second;
+			auto source = find(src_reg);
+			if (source != aliases.end() && source->first == src_reg)
+				src_reg = source->second;
+			auto dest = find(dest_reg);
+			if (dest != aliases.end() && dest->first == dest_reg)
+				dest->second = src_reg;
 			else
-				aliases[dest_reg] = src_reg;
+				aliases.emplace(dest, dest_reg, src_reg);
 		}
 	}
 
 	// Attempt to eliminate them
 	for (auto& alias : aliases)
 	{
-		if (writeback_values.count(alias.first) > 0)
+		if (writeback_values.contains(alias.first))
 			continue;
 
 		// Do a first pass to check that we can replace the value
@@ -893,6 +893,8 @@ void SSAOptimizer::DeadRegisterPass()
 		//printf("%08x DREG %s\n", block->vaddr + block->oplist[defnum].guest_offs, block->oplist[defnum].dissasm().c_str());
 		block->oplist.erase(block->oplist.begin() + defnum);
 	}
+	aliases.clear();
+	scratch.swap(aliases);
 }
 
 void SSAOptimizer::IdentityMovePass()

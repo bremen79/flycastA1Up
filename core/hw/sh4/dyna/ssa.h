@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
 	Created on: Jun 2, 2019
 
@@ -53,6 +54,29 @@ private:
 		u32 get_version() const { return second; }
 	};
 
+	// A short block usually defines each register only a handful of times.
+	// Avoid a tree allocation per use while retaining arbitrary version IDs.
+	class VersionSet
+	{
+		u32 masks[sh4_reg_count]{};
+		std::set<RegValue> overflow;
+	public:
+		void insert(RegValue v)
+		{
+			if (v.get_version() < 32)
+				masks[v.get_reg()] |= 1u << v.get_version();
+			else
+				overflow.insert(v);
+		}
+
+		bool contains(RegValue v) const
+		{
+			if (v.get_version() < 32)
+				return (masks[v.get_reg()] & (1u << v.get_version())) != 0;
+			return overflow.count(v) != 0;
+		}
+	};
+
 	void PrintBlock()
 	{
 		for (const shil_opcode& op : block->oplist)
@@ -101,11 +125,11 @@ private:
 	{
 		if (param.is_r32())
 		{
-			auto it = constprop_values.find(RegValue(param));
-			if (it != constprop_values.end())
+			const auto& slot = constants[param._reg];
+			if (slot.version == param.version[0])
 			{
 				param.type = FMT_IMM;
-				param._imm = it->second;
+				param._imm = slot.value;
 				stats.prop_constants++;
 			}
 		}
@@ -160,7 +184,7 @@ private:
 	}
 
 	RuntimeBlockInfo* block;
-	std::set<RegValue> writeback_values;
+	VersionSet writeback_values;
 
 	struct {
 		u32 prop_constants = 0;
@@ -176,6 +200,17 @@ private:
 	// add version pass
 	u32 reg_versions[sh4_reg_count];
 	// const prop pass
-	std::map<RegValue, u32> constprop_values;	// (reg num, version) -> value
+	// Propagation scans forward before alias elimination. Only the latest
+	// definition can be read. Versions on shil_param are 16 bits.
+	struct Constant { u32 version, value; };
+	Constant constants[sh4_reg_count];
+	void setConstant(RegValue key, u32 value)
+	{
+		constants[key.get_reg()] = {key.get_version(), value};
+	}
+	void invalidateConstants()
+	{
+		memset(constants, 0xff, sizeof(constants));
+	}
 	int opnum = 0;
 };

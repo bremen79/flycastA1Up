@@ -1,5 +1,19 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
+#include "cabinet.h"
 #include "types.h"
 #include <unordered_set>
+#ifdef __ANDROID__
+#include "cfg/option.h"
+#include "hw/mem/addrspace.h"
+#include <xxhash.h>
+#include <array>
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <unordered_map>
+#include <vector>
+#endif
 
 #include "hw/sh4/sh4_interpreter.h"
 #include "hw/sh4/sh4_core.h"
@@ -69,6 +83,267 @@ void Sh4CodeBuffer::reset(bool temporary)
 		lastAddr = 0;
 }
 
+#ifdef __ANDROID__
+// Only addresses and fingerprints persist. Native code stays in the ordinary
+// SH4 code buffer, unlinked until the first matching compilation request.
+namespace sh4_profile
+{
+constexpr u32 MaxBlocks = 6144;
+constexpr u32 PageSize = 4096;
+constexpr u32 Span = PageSize + 128;
+constexpr u32 MaxPages = 768;
+constexpr u32 Version = 0x53483401;
+constexpr unsigned LearningFrames = 450;
+
+struct Hint
+{
+	u32 pc, fpscr, bytes;
+	u32 reserved = 0;
+	u64 fingerprint;
+};
+
+struct Header
+{
+	u32 version, count;
+	u64 checksum;
+};
+
+static_assert(sizeof(Hint) == 24 && sizeof(Header) == 16);
+
+struct Discard
+{
+	void operator()(RuntimeBlockInfo *block) const
+	{
+		// Setup did not register a staged block in the protected block counters.
+		block->sh4_code_size = 0;
+		delete block;
+	}
+};
+
+using Pending = std::unique_ptr<RuntimeBlockInfo, Discard>;
+using Snapshot = std::array<u8, Span>;
+static std::unordered_map<u32, Pending> pending;
+static std::unordered_map<u32, Snapshot> pages;
+static std::vector<Hint> hints;
+static std::string path;
+static unsigned frame;
+static bool ready, learning, fromState;
+
+static bool supportsProfile(bool state)
+{
+	// Boot hints identify protected SH4 RAM pages on every board. Restored
+	// programs use separate profiles and retain their existing restrictions.
+	if (!state)
+		return RAM_SIZE == 16_MB || RAM_SIZE == 32_MB;
+#ifdef FLYCAST_MALI_G52
+	if (settings.platform.isConsole())
+		return RAM_SIZE == 16_MB;
+	if (settings.platform.isNaomi1())
+		return RAM_SIZE == 32_MB;
+#endif
+	return settings.platform.isNaomi2() && RAM_SIZE == 32_MB;
+}
+
+static bool supported()
+{
+	return supportsProfile(fromState) && !mmu_enabled()
+			&& IReadMem16 == &addrspace::read16 && config::DynarecEnabled
+			&& config::Sh4Clock == 200 && !settings.network.online && !config::GGPOEnable;
+}
+
+static u32 page(u32 pc)
+{
+	return (pc & RAM_MASK) & ~(PageSize - 1);
+}
+
+static bool valid(u32 pc, u32 bytes)
+{
+	const u32 region = pc & 0xfe000000;
+	return (region == 0x0c000000 || region == 0x8c000000 || region == 0xac000000)
+			&& !(pc & 1) && bytes && !(bytes & 1) && bytes <= PageSize - (pc & (PageSize - 1))
+			&& (pc & RAM_MASK) >= 0x10000 && pc != 0xac010000 && page(pc) <= RAM_SIZE - Span;
+}
+
+static bool eligible(const RuntimeBlockInfo& b)
+{
+	return b.read_only && !b.temp_block && b.addr == b.vaddr && !b.blockcheck_failures
+			&& valid(b.addr, b.sh4_code_size) && !(b.fpu_cfg.full >> 22)
+			&& !(b.BlockType == BET_Cond_0 && b.BranchBlock < b.vaddr);
+}
+
+static void discardCode()
+{
+	pending.clear();
+	pages.clear();
+}
+
+static void reset()
+{
+	discardCode();
+	hints.clear();
+	path.clear();
+	frame = 0;
+	ready = learning = fromState = false;
+}
+
+static bool readHints()
+{
+	FILE *file = std::fopen(path.c_str(), "rb");
+	if (!file)
+		return false;
+	Header header{};
+	bool ok = std::fread(&header, sizeof(header), 1, file) == 1
+			&& header.version == Version && header.count && header.count <= MaxBlocks;
+	if (ok)
+	{
+		hints.resize(header.count);
+		ok = std::fread(hints.data(), sizeof(Hint), hints.size(), file) == hints.size()
+				&& std::fgetc(file) == EOF && !std::ferror(file)
+				&& XXH64(hints.data(), hints.size() * sizeof(Hint), Version) == header.checksum;
+	}
+	std::fclose(file);
+	if (!ok || !std::all_of(hints.begin(), hints.end(), [](const Hint& h) {
+		return !h.reserved && !(h.fpscr >> 22) && valid(h.pc, h.bytes);
+	}))
+	{
+		hints.clear();
+		return false;
+	}
+	return true;
+}
+
+static void saveHints()
+{
+	if (hints.empty())
+		return;
+	const std::string tmp = path + ".tmp";
+	FILE *file = std::fopen(tmp.c_str(), "wb");
+	if (!file)
+		return;
+	const Header header{Version, u32(hints.size()), XXH64(hints.data(), hints.size() * sizeof(Hint), Version)};
+	const bool ok = std::fwrite(&header, sizeof(header), 1, file) == 1
+			&& std::fwrite(hints.data(), sizeof(Hint), hints.size(), file) == hints.size();
+	if (std::fclose(file) || !ok || std::rename(tmp.c_str(), path.c_str()))
+		std::remove(tmp.c_str());
+	else
+		NOTICE_LOG(DYNAREC, "Saved %zu SH4 hints (%s)", hints.size(), fromState ? "state" : "boot");
+}
+
+static void observe(const RuntimeBlockInfo& b)
+{
+	if (path.empty() || (!learning && ready) || hints.size() >= MaxBlocks || !eligible(b) || !supported())
+		return;
+	// Start the boot window at the first eligible block in guest RAM.
+	ready = true;
+	if (learning && (!fromState || frame > 10 || !settings.platform.isNaomi2()))
+		hints.push_back({b.vaddr, b.fpu_cfg.full, b.sh4_code_size, 0, XXH64(&mem_b[page(b.addr)], Span, Version)});
+}
+
+static void prepare()
+{
+	const auto available = codeBuffer.getFreeSpace();
+	for (const auto& h : hints)
+	{
+		if (codeBuffer.getFreeSpace() < 4_MB || available - codeBuffer.getFreeSpace() >= 2_MB)
+			break;
+		if (pending.count(h.pc) || !bm_IsRamPageProtected(h.pc) || smc_hotspots.count(h.pc))
+			continue;
+		const u32 p = page(h.pc);
+		if (XXH64(&mem_b[p], Span, Version) != h.fingerprint)
+			continue;
+
+		fpscr_t cfg{};
+		cfg.full = h.fpscr;
+		Pending block(sh4Dynarec->allocateBlock());
+		block->sh4_code_size = 0;
+		try
+		{
+			if (!block->Setup(h.pc, cfg, true) || block->sh4_code_size != h.bytes)
+				continue;
+		}
+		catch (const FlycastException&)
+		{
+			continue;
+		}
+		block->blockcheck_failures = 0;
+		if (!eligible(*block))
+			continue;
+		if (pages.find(p) == pages.end())
+		{
+			if (pages.size() == MaxPages)
+				break;
+			std::memcpy(pages[p].data(), &mem_b[p], Span);
+		}
+		sh4Dynarec->compile(block.get(), false, true);
+		pending.emplace(h.pc, std::move(block));
+	}
+	NOTICE_LOG(DYNAREC, "Prepared %zu SH4 blocks (%s)", pending.size(), fromState ? "state" : "boot");
+}
+
+// Called only by the regular compiler on a real cache miss. Compare the
+// complete page including any constants folded by the SH4 optimizer.
+static RuntimeBlockInfo *take(u32 pc, u32 failures)
+{
+	if (pending.empty() || failures || !supported())
+		return nullptr;
+	const auto it = pending.find(pc);
+	if (it == pending.end())
+		return nullptr;
+	Pending block = std::move(it->second);
+	pending.erase(it);
+	const auto saved = pages.find(page(pc));
+	if (block->fpu_cfg.full != Sh4cntx.fpscr.full || (block->has_fpu_op && Sh4cntx.sr.FD)
+			|| !bm_IsRamPageProtected(pc) || smc_hotspots.count(pc) || saved == pages.end()
+			|| std::memcmp(saved->second.data(), &mem_b[page(pc)], Span))
+		return nullptr;
+	block->SetProtectedFlags();
+	verify(block->read_only);
+	return block.release();
+}
+}
+
+void Sh4Recompiler::beginProfile(bool state)
+{
+	using namespace sh4_profile;
+	sh4_profile::reset();
+	if (!supportsProfile(state) || settings.content.fileName.empty()
+			|| !config::DynarecEnabled || settings.network.online || config::GGPOEnable)
+		return;
+	const auto& name = settings.content.fileName;
+	const auto& id = settings.content.gameId;
+	const u64 key = XXH64(name.data(), name.size(), XXH64(id.data(), id.size(), Version));
+	path = get_writable_data_path("sh4-v1-" + std::to_string(key) + (state ? "-state.bin" : "-boot.bin"));
+	fromState = ready = state;
+}
+
+void Sh4Recompiler::profileVBlank()
+{
+	using namespace sh4_profile;
+	if (!ready || !Sh4cntx.CpuRunning)
+		return;
+	if (!supported())
+	{
+		sh4_profile::reset();
+		return;
+	}
+	if (++frame == 1)
+	{
+		if (readHints())
+			prepare();
+		learning = pending.empty();
+		hints.clear();
+		if (learning)
+			hints.reserve(MaxBlocks);
+	}
+	if (frame >= LearningFrames)
+	{
+		if (learning)
+			saveHints();
+		sh4_profile::reset();
+	}
+}
+#endif
+
 void Sh4Recompiler::clear_temp_cache(bool full)
 {
 	//printf("recSh4:Temp Code Cache clear at %08X\n", curr_pc);
@@ -78,6 +353,9 @@ void Sh4Recompiler::clear_temp_cache(bool full)
 
 void Sh4Recompiler::ResetCache()
 {
+#ifdef __ANDROID__
+	sh4_profile::discardCode();
+#endif
 	INFO_LOG(DYNAREC, "recSh4:Dynarec Cache clear at %08X free space %d", getContext()->pc, codeBuffer.getFreeSpace());
 	codeBuffer.reset(false);
 	bm_ResetCache();
@@ -100,7 +378,7 @@ void Sh4Recompiler::Run()
 
 void AnalyseBlock(RuntimeBlockInfo* blk);
 
-bool RuntimeBlockInfo::Setup(u32 rpc,fpscr_t rfpu_cfg)
+bool RuntimeBlockInfo::Setup(u32 rpc, fpscr_t rfpu_cfg, bool speculative)
 {
 	addr = host_code_size = 0;
 	guest_cycles = guest_opcodes = host_opcodes = 0;
@@ -137,16 +415,21 @@ bool RuntimeBlockInfo::Setup(u32 rpc,fpscr_t rfpu_cfg)
 	fpu_cfg=rfpu_cfg;
 	
 	oplist.clear();
+	oplist.reserve(8);
 
 	try {
-		if (!dec_DecodeBlock(this, SH4_TIMESLICE / 2))
+		if (!dec_DecodeBlock(this, SH4_TIMESLICE / 2, speculative))
 			return false;
 	}
 	catch (const SH4ThrownException& ex) {
-		Do_Exception(rpc, ex.expEvn);
+		if (!speculative)
+			Do_Exception(rpc, ex.expEvn);
 		return false;
 	}
-	SetProtectedFlags();
+	if (speculative)
+		read_only = true;
+	else
+		SetProtectedFlags();
 
 	AnalyseBlock(this);
 
@@ -156,11 +439,20 @@ bool RuntimeBlockInfo::Setup(u32 rpc,fpscr_t rfpu_cfg)
 //Called to compile code @pc
 static DynarecCodeEntryPtr compilePC(u32 blockcheck_failures)
 {
+	CAB_TIME(jitUs);
+	CAB_ADD(blocks, 1);
 	const u32 pc = Sh4cntx.pc;
 
 	if (codeBuffer.getFreeSpace() < 32_KB || pc == 0x8c0000e0 || pc == 0xac010000 || pc == 0xac008300)
 		Sh4Recompiler::Instance->ResetCache();
 
+#ifdef __ANDROID__
+	if (auto *ready = sh4_profile::take(pc, blockcheck_failures))
+	{
+		bm_AddBlock(ready);
+		return ready->code;
+	}
+#endif
 	RuntimeBlockInfo* rbi = sh4Dynarec->allocateBlock();
 
 	if (!rbi->Setup(pc, Sh4cntx.fpscr))
@@ -184,6 +476,9 @@ static DynarecCodeEntryPtr compilePC(u32 blockcheck_failures)
 	verify(rbi->code != nullptr);
 
 	bm_AddBlock(rbi);
+#ifdef __ANDROID__
+	sh4_profile::observe(*rbi);
+#endif
 
 	codeBuffer.useTempBuffer(false);
 
@@ -333,6 +628,9 @@ void* DYNACALL rdv_LinkBlock(u8* code,u32 dpc)
 
 void Sh4Recompiler::Reset(bool hard)
 {
+#ifdef __ANDROID__
+	sh4_profile::reset();
+#endif
 	super::Reset(hard);
 	if (hard)
 		// in case ram base has changed
@@ -369,6 +667,9 @@ void Sh4Recompiler::Init()
 
 void Sh4Recompiler::Term()
 {
+#ifdef __ANDROID__
+	sh4_profile::reset();
+#endif
 	INFO_LOG(DYNAREC, "Sh4Recompiler::Term");
 #ifdef FEAT_NO_RWX_PAGES
 	if (CodeCache != nullptr)

@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
 	This file is part of Flycast.
 
@@ -14,11 +15,18 @@
     You should have received a copy of the GNU General Public License
     along with Flycast.  If not, see <https://www.gnu.org/licenses/>.
 */
+#include "cabinet.h"
 #include "types.h"
 
 #if FEAT_SHREC == DYNAREC_JIT && HOST_CPU == CPU_ARM
 #ifndef _M_ARM
 #include <unistd.h>
+#endif
+#include <algorithm>
+#include <memory>
+#include <vector>
+#if defined(__ANDROID__) && defined(__ARM_NEON)
+#include "hw/pvr/ta.h"
 #endif
 #include <array>
 #include <map>
@@ -39,6 +47,7 @@ using namespace vixl::aarch32;
 #endif
 
 #include "hw/sh4/sh4_opcode_list.h"
+#include "hw/holly/sb.h"
 
 #include "hw/sh4/sh4_mmr.h"
 #include "hw/sh4/sh4_rom.h"
@@ -53,6 +62,10 @@ using namespace vixl::aarch32;
 #include "emulator.h"
 
 //#define CANONICALTEST
+
+#if defined(__ANDROID__) && defined(__ARM_NEON) && !defined(STRICT_MODE) && !defined(CANONICALTEST)
+#define ARM32_FAST_VECTORS
+#endif
 
 /*
 
@@ -92,16 +105,87 @@ extern "C" char *stpcpy(char *dst, char const *src)
 #define rcbOffset(x) (-sizeof(Sh4RCB) + offsetof(Sh4RCB, x))
 #define ctxOffset(x) (-sizeof(Sh4Context) + offsetof(Sh4Context, x))
 
+#if defined(__ANDROID__) && !defined(STRICT_MODE)
+static bool pollIrDiscarded(const RuntimeBlockInfo *block);
+#include "countdown.h"
+#include "timer_poll.h"
+#include "pio_copy.h"
+static bool enableCountdown;
+#endif
+
 struct DynaRBI : RuntimeBlockInfo
 {
 	DynaRBI(Sh4Context& sh4ctx, Sh4CodeBuffer& codeBuffer)
 	: sh4ctx(sh4ctx), codeBuffer(codeBuffer) {}
 	u32 Relink() override;
 
+#if defined(__ANDROID__) && !defined(STRICT_MODE)
+	std::unique_ptr<Countdown> loop;
+	std::unique_ptr<TimerPoll> poll;
+	std::unique_ptr<StablePoll> stablePoll;
+	std::vector<u8> pollCode;
+#endif
+	// Position of the first patchable A32 branch relative to relink_offset.
+	int linkOffset = -1;
+	// The conditional exit can be regenerated long after the compiler's
+	// intermediate instructions have been discarded.
+	int lastOp = -1;
+	bool lastOpSetsT = false;
+	bool discardedIr = false;
 	Register T_reg;
 	Sh4Context& sh4ctx;
 	Sh4CodeBuffer& codeBuffer;
 };
+
+#if defined(__ANDROID__) && !defined(STRICT_MODE)
+static bool pollIrDiscarded(const RuntimeBlockInfo *block)
+{
+	return static_cast<const DynaRBI *>(block)->discardedIr;
+}
+
+#if defined(FLYCAST_MALI_G52) && defined(NDEBUG)
+// Countdown and timer polls inspect other compiled blocks on demand.
+// Keep a conservative superset of the operations both walkers accept.
+static bool mayUsePollIr(const RuntimeBlockInfo& block)
+{
+	if (block.temp_block || block.has_jcond || !block.guest_cycles || block.oplist.size() > 32)
+		return false;
+	for (const auto& op : block.oplist)
+	{
+		if (!op.rd2.is_null() || op.rs1.is_null())
+			return false;
+		switch (op.op)
+		{
+		case shop_writem: case shop_readm: case shop_mov32:
+		case shop_sub: case shop_add: case shop_shl: case shop_shr:
+		case shop_setab: case shop_seteq: case shop_setgt:
+		case shop_cvt_i2f_n: case shop_fmul: case shop_cvt_f2i_t:
+		case shop_jdyn: case shop_test:
+			break;
+		default:
+			return false;
+		}
+	}
+	return true;
+}
+#endif
+
+bool PollPath::record(RuntimeBlockInfo *block, int elapsed)
+{
+	if (!block->read_only)
+	{
+		const auto& bytes = static_cast<DynaRBI *>(block)->pollCode;
+		if (bytes.empty() || !IsOnRam(block->addr))
+			return false;
+		const u8 *ptr = GetMemPtr(block->addr, bytes.size());
+		if (!ptr || memcmp(ptr, bytes.data(), bytes.size()) != 0)
+			return false;
+		code.push_back({ptr, bytes, block->addr & RAM_MASK});
+	}
+	starts.emplace_back(elapsed, block->vaddr);
+	return true;
+}
+#endif
 
 static std::map<shilop, ConditionType> ccmap;
 static std::map<shilop, ConditionType> ccnmap;
@@ -139,6 +223,20 @@ struct arm_reg_alloc : RegAlloc<int, int, true>
 		return Register(mapg(prm));
 	}
 
+#ifdef ARM32_FAST_VECTORS
+	void beforeOp(const shil_opcode& op);
+	void finishOp(shil_opcode *op);
+	void drain();
+private:
+	// r5-r11 and s16-s31 have disjoint IDs in the ARM32 allocator.
+	struct Store { int host, offset; };
+	Store stores[4];
+	unsigned count = 0;
+	bool collecting = false;
+	bool usesHost(int host) const;
+	void beforeLoad(u32 reg, int host);
+	void writeContext(u32 reg, int host);
+#endif
 private:
 	Arm32Assembler& ass;
 };
@@ -234,6 +332,7 @@ public:
 	u32 relinkBlock(DynaRBI *block)
 	{
 		u32 start_offset = GetCursorOffset();
+		block->linkOffset = -1;
 		switch (block->BlockType)
 		{
 		case BET_Cond_0:
@@ -242,8 +341,8 @@ public:
 			//quick opt here:
 			//peek into reg alloc, store actual sr_T register to relink_data
 #ifndef CANONICALTEST
-			bool last_op_sets_flags = !block->has_jcond && !block->oplist.empty() &&
-					block->oplist.back().rd._reg == reg_sr_T && ccmap.count(block->oplist.back().op);
+			bool last_op_sets_flags = !block->has_jcond && block->lastOpSetsT
+					&& ccmap.count(static_cast<shilop>(block->lastOp));
 #else
 			bool last_op_sets_flags = false;
 #endif
@@ -252,7 +351,7 @@ public:
 
 			if (last_op_sets_flags)
 			{
-				shilop op = block->oplist.back().op;
+				shilop op = static_cast<shilop>(block->lastOp);
 
 				if ((block->BlockType & 1) == 1)
 					CC = ccmap[op];
@@ -269,7 +368,7 @@ public:
 					}
 					else
 					{
-						INFO_LOG(DYNAREC, "SLOW COND PATH %x", block->oplist.empty() ? -1 : block->oplist.back().op);
+						INFO_LOG(DYNAREC, "SLOW COND PATH %x", block->lastOp);
 						loadSh4Reg(r4, reg_sr_T);
 					}
 				}
@@ -278,6 +377,7 @@ public:
 			// The CpuRunning tests are needed when transitioning to disabled mmu
 			if (!mmu_enabled() && sh4ctx.CpuRunning)
 			{
+				block->linkOffset = GetCursorOffset() - start_offset;
 				if (block->pBranchBlock)
 					jump((void *)block->pBranchBlock->code, CC);
 				else
@@ -328,6 +428,7 @@ public:
 		case BET_StaticJump:
 			if (!mmu_enabled() && sh4ctx.CpuRunning)
 			{
+				block->linkOffset = 0;
 				if (block->pBranchBlock == nullptr)
 					call(ngen_LinkBlock_Generic_stub);
 				else
@@ -376,7 +477,27 @@ private:
 	Register GenMemAddr(shil_opcode* op, Register raddr = r0);
 	bool readMemImmediate(RuntimeBlockInfo* block, shil_opcode* op, bool optimise);
 	bool writeMemImmediate(RuntimeBlockInfo* block, shil_opcode* op, bool optimise);
+	// The allocator can split a guest pair across non-adjacent scalars.
+	void loadFloatPair(const shil_param& dst)
+	{
+		const auto lo = reg.mapFReg(dst, 0);
+		const auto hi = reg.mapFReg(dst, 1);
+		if (!(lo.GetCode() & 1) && hi.GetCode() == lo.GetCode() + 1)
+			Vldr(DRegister(lo.GetCode() / 2), MemOperand(r0));
+		else
+		{
+			Vldr(lo, MemOperand(r0));
+			Vldr(hi, MemOperand(r0, 4));
+		}
+	}
+
 	void genMmuLookup(RuntimeBlockInfo* block, const shil_opcode& op, u32 write, Register& raddr);
+#ifdef ARM32_FAST_VECTORS
+	void transformPair(const shil_opcode& a, const shil_opcode& b);
+	bool useVectors = false;
+	bool matrixLoaded = false;
+	u32 prefetched = 0;
+#endif
 	void compileOp(RuntimeBlockInfo* block, shil_opcode* op, bool optimise);
 
 	static bool isImmA32Or16Bits(u32 v) {
@@ -394,31 +515,121 @@ private:
 	std::vector<CC_PS> CC_pars;
 };
 
+#ifdef ARM32_FAST_VECTORS
+// Delay context stores across independent scalar operations. This gives
+// loads and FP results time to become available on in-order cores. Keep
+// stores ordered, and commit them before guest memory, helpers and exits.
+bool arm_reg_alloc::usesHost(int host) const
+{
+	for (unsigned i = 0; i < count; ++i)
+		if (stores[i].host == host)
+			return true;
+	return false;
+}
+
+void arm_reg_alloc::beforeLoad(u32 reg, int host)
+{
+	const int offset = getRegOffset((Sh4RegType)reg) - (int)sizeof(Sh4Context);
+	for (unsigned i = 0; i < count; ++i)
+		if (stores[i].host == host || stores[i].offset == offset)
+		{
+			drain();
+			return;
+		}
+}
+
+void arm_reg_alloc::writeContext(u32 reg, int host)
+{
+	if (!collecting || count == std::size(stores))
+		drain();
+	stores[count++] = { host, int(getRegOffset((Sh4RegType)reg)) - int(sizeof(Sh4Context)) };
+	if (!collecting)
+		drain();
+}
+
+void arm_reg_alloc::drain()
+{
+	for (unsigned i = 0; i < count; ++i)
+	{
+		const auto [host, offset] = stores[i];
+		const MemOperand dst(r8, offset);
+		if (host < 16)
+			ass.Str(Register(host), dst);
+		else if (!(host & 1) && i + 1 < count && stores[i + 1].host == host + 1
+				&& stores[i + 1].offset == offset + 4)
+		{
+			ass.Vstr(DRegister(host / 2), dst);
+			++i;
+		}
+		else
+			ass.Vstr(SRegister(host), dst);
+	}
+	count = 0;
+}
+
+void arm_reg_alloc::beforeOp(const shil_opcode& op)
+{
+	if (count == 0)
+		return;
+	switch (op.op)
+	{
+	case shop_add: case shop_sub: case shop_and: case shop_or: case shop_xor:
+	case shop_shl: case shop_shr: case shop_sar: case shop_mov32:
+	case shop_fadd: case shop_fsub: case shop_fmul: case shop_fneg: case shop_fabs:
+		if ((op.rd.is_r32i() && !usesHost(mapReg(op.rd).GetCode()))
+				|| (op.rd.is_r32f() && !usesHost(mapFReg(op.rd).GetCode())))
+			return;
+		break;
+	default:
+		break;
+	}
+	drain();
+}
+
+void arm_reg_alloc::finishOp(shil_opcode *op)
+{
+	collecting = true;
+	OpEnd(op);
+	collecting = false;
+}
+#endif
+
 void arm_reg_alloc::Preload(u32 reg, int nreg)
 {
+#ifdef ARM32_FAST_VECTORS
+	beforeLoad(reg, nreg);
+#endif
 	ass.loadSh4Reg(Register(nreg), reg);
 }
 void arm_reg_alloc::Writeback(u32 reg, int nreg)
 {
+	// jdyn keeps the dynamic PC in r4 until block exit.
 	if (reg == reg_pc_dyn)
-		// reg_pc_dyn has been stored in r4 by the jdyn op implementation
-		// No need to write it back since it won't be used past the end of the block
-		; //ass.Mov(r4, Register(nreg));
-	else
-		ass.storeSh4Reg(Register(nreg), reg);
+		return;
+#ifdef ARM32_FAST_VECTORS
+	writeContext(reg, nreg);
+#else
+	ass.storeSh4Reg(Register(nreg), reg);
+#endif
 }
 
 void arm_reg_alloc::Preload_FPU(u32 reg, int nreg)
 {
+#ifdef ARM32_FAST_VECTORS
+	beforeLoad(reg, nreg);
+#endif
 	const s32 shRegOffs = getRegOffset((Sh4RegType)reg) - sizeof(Sh4Context);
 
 	ass.Vldr(SRegister(nreg), MemOperand(r8, shRegOffs));
 }
 void arm_reg_alloc::Writeback_FPU(u32 reg, int nreg)
 {
-	const s32 shRegOffs = getRegOffset((Sh4RegType)reg) - sizeof(Sh4Context);
-
-	ass.Vstr(SRegister(nreg), MemOperand(r8, shRegOffs));
+#ifdef ARM32_FAST_VECTORS
+	writeContext(reg, nreg);
+#else
+	const s32 offset = getRegOffset((Sh4RegType)reg) - sizeof(Sh4Context);
+	ass.Vstr(SRegister(nreg), MemOperand(r8, offset));
+#endif
 }
 
 static ArmUnwindInfo unwinder;
@@ -454,6 +665,19 @@ public:
 	void compile(RuntimeBlockInfo* block, bool smc_check, bool optimise) override {
 		ass = new Arm32Assembler(*sh4ctx, *codeBuffer);
 		ass->compile(block, smc_check, optimise);
+#if defined(FLYCAST_MALI_G52) && defined(NDEBUG)
+		// Relinking uses only the saved exit information. Keep the SHIL
+		// for block-map dumps in debug builds.
+#if defined(__ANDROID__) && !defined(STRICT_MODE)
+		if (mayUsePollIr(*block))
+			block->oplist.shrink_to_fit();
+		else
+#endif
+		{
+			static_cast<DynaRBI *>(block)->discardedIr = true;
+			std::vector<shil_opcode>().swap(block->oplist);
+		}
+#endif
 		delete ass;
 		ass = nullptr;
 	}
@@ -483,6 +707,37 @@ static Arm32Dynarec instance;
 
 u32 DynaRBI::Relink()
 {
+	// A32 direct links keep the same condition and layout. Avoid building
+	// a macro assembler just to change the destination of one or two branches.
+	if (linkOffset >= 0 && !mmu_enabled() && sh4ctx.CpuRunning)
+	{
+		auto *site = reinterpret_cast<u32 *>((u8 *)code + relink_offset + linkOffset);
+		bool conditional = BlockType == BET_Cond_0 || BlockType == BET_Cond_1;
+		const unsigned count = conditional ? 2 : 1;
+		u32 words[2];
+		for (unsigned i = 0; i < count; ++i)
+		{
+			auto *target = i ? pNextBlock : pBranchBlock;
+			const void *stub = !conditional ? ngen_LinkBlock_Generic_stub
+					: i ? ngen_LinkBlock_cond_Next_stub : ngen_LinkBlock_cond_Branch_stub;
+			const void *dest = target ? (const void *)target->code : stub;
+			const s32 delta = (uintptr_t)dest - (uintptr_t)(site + i) - 8;
+			if ((site[i] & 0x0e000000) != 0x0a000000 || (delta & 3)
+					|| delta < -0x2000000 || delta >= 0x2000000)
+				goto assemble;
+			// The generic static link uses BL even once resolved.
+			words[i] = (site[i] & 0xf0000000) | (conditional && target ? 0x0a000000 : 0x0b000000)
+					| ((u32(delta) >> 2) & 0xffffff);
+		}
+		if (memcmp(site, words, count * sizeof(u32)) != 0)
+		{
+			memcpy(site, words, count * sizeof(u32));
+			auto *last = (u8 *)(site + count) - 1;
+			virtmem::flush_cache(site, last, site, last);
+		}
+		return linkOffset + (conditional ? 24 : 16);
+	}
+assemble:
 	Arm32Assembler ass(sh4ctx, codeBuffer, (u8 *)code + relink_offset, host_code_size - relink_offset);
 
 	u32 size = ass.relinkBlock(this);
@@ -516,6 +771,15 @@ void Arm32Assembler::binaryOp(shil_opcode* op, BinaryOP dtop)
 		if (ImmediateA32::IsImmediateA32(op->rs2._imm))
 		{
 			((*this).*dtop)(reg.mapReg(op->rd), rs1, Operand(op->rs2._imm));
+			return;
+		}
+		// A negative stack offset often fits directly as a subtraction.
+		if ((op->op == shop_add || op->op == shop_sub) && ImmediateA32::IsImmediateA32(-op->rs2._imm))
+		{
+			if (op->op == shop_add)
+				Sub(reg.mapReg(op->rd), rs1, -op->rs2._imm);
+			else
+				Add(reg.mapReg(op->rd), rs1, -op->rs2._imm);
 			return;
 		}
 		Mov(rs2, op->rs2._imm);
@@ -614,6 +878,10 @@ void Arm32Assembler::canonParam(const shil_opcode *op, const shil_param *par, Ca
 			break;
 	}
 }
+
+#ifdef ARM32_FAST_VECTORS
+static bool fastVectors;
+#endif
 
 void Arm32Assembler::canonCall(const shil_opcode *op, void *function)
 {
@@ -986,6 +1254,8 @@ Register Arm32Assembler::GenMemAddr(shil_opcode* op, Register raddr)
 	return raddr;
 }
 
+extern u32 readTmuCounter0();
+
 bool Arm32Assembler::readMemImmediate(RuntimeBlockInfo* block, shil_opcode* op, bool optimise)
 {
 	if (!op->rs1.is_imm())
@@ -1026,8 +1296,7 @@ bool Arm32Assembler::readMemImmediate(RuntimeBlockInfo* block, shil_opcode* op, 
 		case SZ_64F:
 			if (reg.IsAllocf(op->rd))
 			{
-				Vldr(reg.mapFReg(op->rd, 0), MemOperand(r0));
-				Vldr(reg.mapFReg(op->rd, 1), MemOperand(r0, 4));
+				loadFloatPair(op->rd);
 			}
 			else
 			{
@@ -1039,6 +1308,16 @@ bool Arm32Assembler::readMemImmediate(RuntimeBlockInfo* block, shil_opcode* op, 
 	}
 	else
 	{
+#if defined(__ANDROID__) && !defined(STRICT_MODE)
+		// Direct access to the same live counter used by the register handler.
+		if (optp == SZ_32I && op->rs1._imm == (TMU_TCNT0_addr | 0xE0000000u)
+				&& !mmu_enabled())
+		{
+			call((void *)readTmuCounter0);
+			Mov(rd, r0);
+			return true;
+		}
+#endif
 		// Not RAM
 		if (optp == SZ_64F)
 		{
@@ -1231,6 +1510,51 @@ static void do_sqw_mmu_no_ex(u32 addr, Sh4Context *ctx, u32 pc)
 	}
 }
 
+#ifdef ARM32_FAST_VECTORS
+// q8-q11 hold XMTRX. Only keep them across inline operations known to
+// leave those registers and the guest XF bank intact. Calls (including
+// memory slow paths), bank changes and unknown operations invalidate them.
+static bool preservesMatrix(const shil_opcode& op)
+{
+	for (const auto *dst : { &op.rd, &op.rd2 })
+		if (dst->is_reg() && dst->_reg <= reg_xf_15 && dst->_reg + dst->count() > reg_xf_0)
+			return false;
+
+	switch (op.op)
+	{
+	case shop_add: case shop_sub: case shop_mov32: case shop_mov64:
+	case shop_fadd: case shop_fsub: case shop_fmul: case shop_fipr:
+	case shop_fneg: case shop_fabs: case shop_fmac: case shop_and:
+	case shop_or: case shop_xor: case shop_shl: case shop_shr:
+		return true;
+	default:
+		return false;
+	}
+}
+
+// Interleave independent multiply chains on Cortex-A53 without changing
+// the accumulation order of either vector. q4-q7 belong to the allocator.
+void Arm32Assembler::transformPair(const shil_opcode& a, const shil_opcode& b)
+{
+	Sub(r0, r8, -a.rs1.reg_nofs());
+	Sub(r1, r8, -b.rs1.reg_nofs());
+	Sub(r2, r8, -a.rs2.reg_nofs());
+	Vldm(r0, NO_WRITE_BACK, DRegisterList(d0, 2));
+	Vldm(r1, NO_WRITE_BACK, DRegisterList(d4, 2));
+	Vldm(r2, NO_WRITE_BACK, DRegisterList(d16, 8));
+	Vmul(F32, q1, q8, d0, 0);
+	Vmul(F32, q3, q8, d4, 0);
+	Vmla(F32, q1, q9, DRegisterLane(d0, 1));
+	Vmla(F32, q3, q9, DRegisterLane(d4, 1));
+	Vmla(F32, q1, q10, DRegisterLane(d1, 0));
+	Vmla(F32, q3, q10, DRegisterLane(d5, 0));
+	Vmla(F32, q1, q11, DRegisterLane(d1, 1));
+	Vmla(F32, q3, q11, DRegisterLane(d5, 1));
+	Vstm(r0, NO_WRITE_BACK, DRegisterList(d2, 2));
+	Vstm(r1, NO_WRITE_BACK, DRegisterList(d6, 2));
+}
+#endif
+
 void Arm32Assembler::compileOp(RuntimeBlockInfo* block, shil_opcode* op, bool optimise)
 {
 	switch(op->op)
@@ -1243,6 +1567,26 @@ void Arm32Assembler::compileOp(RuntimeBlockInfo* block, shil_opcode* op, bool op
 				genMmuLookup(block, *op, 0, raddr);
 
 				if (addrspace::virtmemEnabled()) {
+#ifdef ARM32_FAST_VECTORS
+					// Hint one subsequent cache line per incrementing pointer.
+					// Mask after addition to stay inside the guest window. Leave
+					// the contiguous fault-rewrite sequence below unchanged.
+					if (op->size >= 4 && op->rs3.is_null() && op->rs1.is_r32i()
+							&& op->rs1._reg <= reg_r15 && op != &block->oplist.back()
+							&& !(prefetched & (1u << op->rs1._reg)) && !mmu_enabled())
+					{
+						const auto& next = op[1];
+						if (next.op == shop_add && next.rd.is_r32i() && next.rd._reg == op->rs1._reg
+								&& next.rs1.is_r32i() && next.rs1._reg == op->rs1._reg
+								&& next.rs2.is_imm() && next.rs2._imm == op->size)
+						{
+							prefetched |= 1u << op->rs1._reg;
+							Add(r2, raddr, 64);
+							Bic(r2, r2, 0xe0000000);
+							Pld(MemOperand(r8, r2));
+						}
+					}
+#endif
 					Bic(r1, raddr, optp == SZ_32F || optp == SZ_64F ? 0xE0000003 : 0xE0000000);
 
 					switch(optp)
@@ -1266,18 +1610,22 @@ void Arm32Assembler::compileOp(RuntimeBlockInfo* block, shil_opcode* op, bool op
 
 					case SZ_64F:
 						Add(r1, r1, r8);	//3 opcodes, there's no [REG+REG] VLDR
-						Vldr(d0, MemOperand(r1));
 						if (reg.IsAllocf(op->rd))
 						{
-							Vmov(r0, r1, d0);
-							Vmov(reg.mapFReg(op->rd, 0), r0);
-							Vmov(reg.mapFReg(op->rd, 1), r1);
-							// easier to do just this but we need to use a different op than 32f to distinguish during rewrite
-							//Vldr(reg.mapFReg(op->rd, 0), MemOperand(r1));
-							//Vldr(reg.mapFReg(op->rd, 1), MemOperand(r1, 4));
+							const auto lo = reg.mapFReg(op->rd, 0);
+							const auto hi = reg.mapFReg(op->rd, 1);
+							if (!(lo.GetCode() & 1) && hi.GetCode() == lo.GetCode() + 1)
+								Vldr(DRegister(lo.GetCode() / 2), MemOperand(r1));
+							else
+							{
+								Vldr(d0, MemOperand(r1));
+								Vmov(lo, s0);
+								Vmov(hi, s1);
+							}
 						}
 						else
 						{
+							Vldr(d0, MemOperand(r1));
 							Vstr(d0, MemOperand(r8, op->rd.reg_nofs()));
 						}
 						break;
@@ -1305,9 +1653,9 @@ void Arm32Assembler::compileOp(RuntimeBlockInfo* block, shil_opcode* op, bool op
 						vmem_slowpath(raddr, r0, s0, d0, optp, true);
 						if (reg.IsAllocf(op->rd))
 						{
-							Vmov(r0, r1, d0);
-							Vmov(reg.mapFReg(op->rd, 0), r0);
-							Vmov(reg.mapFReg(op->rd, 1), r1);
+							// d0 aliases s0:s1. Allocated scalars live in s16-s31.
+							Vmov(reg.mapFReg(op->rd, 0), s0);
+							Vmov(reg.mapFReg(op->rd, 1), s1);
 						}
 						else
 						{
@@ -1329,14 +1677,21 @@ void Arm32Assembler::compileOp(RuntimeBlockInfo* block, shil_opcode* op, bool op
 
 				Register rs2 = r2;
 				SRegister rs2f = s2;
+				DRegister rs2d = d0;
 
 				if (optp == SZ_64F)
 				{
 					if (reg.IsAllocf(op->rs2))
 					{
-						Vmov(r2, reg.mapFReg(op->rs2, 0));
-						Vmov(r3, reg.mapFReg(op->rs2, 1));
-						Vmov(d0, r2, r3);
+						const auto lo = reg.mapFReg(op->rs2, 0);
+						const auto hi = reg.mapFReg(op->rs2, 1);
+						if (!(lo.GetCode() & 1) && hi.GetCode() == lo.GetCode() + 1)
+							rs2d = DRegister(lo.GetCode() / 2);
+						else
+						{
+							Vmov(s0, lo);
+							Vmov(s1, hi);
+						}
 					}
 					else
 					{
@@ -1381,7 +1736,7 @@ void Arm32Assembler::compileOp(RuntimeBlockInfo* block, shil_opcode* op, bool op
 
 					case SZ_64F:
 						Add(r1, r1, r8);	//3 opcodes: there's no [REG+REG] VLDR, also required for SQ
-						Vstr(d0, MemOperand(r1));
+						Vstr(rs2d, MemOperand(r1));
 						break;
 					}
 				} else {
@@ -1404,7 +1759,7 @@ void Arm32Assembler::compileOp(RuntimeBlockInfo* block, shil_opcode* op, bool op
 						break;
 
 					case SZ_64F:
-						vmem_slowpath(raddr, r0, s0, d0, optp, false);
+						vmem_slowpath(raddr, r0, s0, rs2d, optp, false);
 						break;
 					}
 				}
@@ -2003,8 +2358,7 @@ void Arm32Assembler::compileOp(RuntimeBlockInfo* block, shil_opcode* op, bool op
 
 			if (reg.IsAllocf(op->rd))
 			{
-				Vldr(reg.mapFReg(op->rd, 0), MemOperand(r0));
-				Vldr(reg.mapFReg(op->rd, 1), MemOperand(r0, 4));
+				loadFloatPair(op->rd);
 			}
 			else
 			{
@@ -2012,104 +2366,46 @@ void Arm32Assembler::compileOp(RuntimeBlockInfo* block, shil_opcode* op, bool op
 				Vstr(d0, MemOperand(r8, op->rd.reg_nofs()));
 			}
 			break;
-		/* fall back to the canonical implementations for better precision
+#ifdef ARM32_FAST_VECTORS
 		case shop_fipr:
-			{
-				QRegister _r1 = q0;
-				QRegister _r2 = q0;
-
-				Sub(r0, r8, -op->rs1.reg_nofs());
-				if (op->rs2.reg_nofs() == op->rs1.reg_nofs())
-				{
-					Vldm(r0, NO_WRITE_BACK, DRegisterList(d0, 2));
-				}
-				else
-				{
-					Sub(r1, r8, -op->rs2.reg_nofs());
-					Vldm(r0, NO_WRITE_BACK, DRegisterList(d0, 2));
-					Vldm(r1, NO_WRITE_BACK, DRegisterList(d2, 2));
-					_r2 = q1;
-				}
-
-#if 1
-				//VFP
-				SRegister fs2 = _r2.Is(q0) ? s0 : s4;
-
-				Vmul(reg.mapFReg(op->rd), s0, fs2);
-				Vmla(reg.mapFReg(op->rd), s1, SRegister(fs2.GetCode() + 1));
-				Vmla(reg.mapFReg(op->rd), s2, SRegister(fs2.GetCode() + 2));
-				Vmla(reg.mapFReg(op->rd), s3, SRegister(fs2.GetCode() + 3));
-#else			
-				Vmul(q0, _r1, _r2);
-				Vpadd(d0, d0, d1);
-				Vadd(reg.mapFReg(op->rd), f0, f1);
-#endif
-			}
-			break;
-
 		case shop_ftrv:
+		{
+			if (!useVectors)
 			{
-				Register rdp = r1;
-				Sub(r2, r8, -op->rs2.reg_nofs());
-				Sub(r1, r8, -op->rs1.reg_nofs());
-				if (op->rs1.reg_nofs() != op->rd.reg_nofs())
-				{
-					rdp = r0;
+				shil_chf[op->op](op);
+				break;
+			}
+			// Vectors have been flushed by OpBegin. Keep s16-s31 (q4-q7)
+			// for the register allocator and use caller-saved NEON registers.
+			Sub(r0, r8, -op->rs1.reg_nofs());
+			const bool selfDot = op->op == shop_fipr && op->rs1._reg == op->rs2._reg;
+			if (!selfDot && (op->op != shop_ftrv || !matrixLoaded))
+				Sub(r1, r8, -op->rs2.reg_nofs());
+			Vldm(r0, NO_WRITE_BACK, DRegisterList(d0, 2));
+			if (op->op == shop_fipr)
+			{
+				if (!selfDot)
+					Vldm(r1, NO_WRITE_BACK, DRegisterList(d2, 2));
+				Vmul(F32, q0, q0, selfDot ? q0 : q1);
+				Vpadd(F32, d0, d0, d1);
+				Vpadd(F32, d0, d0, d0);
+				Vmov(reg.mapFReg(op->rd), s0);
+			}
+			else
+			{
+				if (!matrixLoaded)
+					Vldm(r1, NO_WRITE_BACK, DRegisterList(d16, 8));
+				if (op->rd.reg_nofs() != op->rs1.reg_nofs())
 					Sub(r0, r8, -op->rd.reg_nofs());
-				}
-	
-#if 1
-				//f0,f1,f2,f3	  : vin
-				//f4,f5,f6,f7     : out
-				//f8,f9,f10,f11   : mtx temp
-				//f12,f13,f14,f15 : mtx temp
-				//(This is actually faster than using neon)
-
-				Vldm(r2, WRITE_BACK, DRegisterList(d4, 2));
-				Vldm(r1, NO_WRITE_BACK, DRegisterList(d0, 2));
-
-				Vmul(s4, vixl::aarch32::s8, s0);
-				Vmul(s5, s9, s0);
-				Vmul(s6, s10, s0);
-				Vmul(s7, s11, s0);
-				
-				Vldm(r2, WRITE_BACK, DRegisterList(d6, 2));
-
-				Vmla(s4, s12, s1);
-				Vmla(s5, s13, s1);
-				Vmla(s6, s14, s1);
-				Vmla(s7, s15, s1);
-
-				Vldm(r2, WRITE_BACK, DRegisterList(d4, 2));
-
-				Vmla(s4, vixl::aarch32::s8, s2);
-				Vmla(s5, s9, s2);
-				Vmla(s6, s10, s2);
-				Vmla(s7, s11, s2);
-
-				Vldm(r2, NO_WRITE_BACK, DRegisterList(d6, 2));
-
-				Vmla(s4, s12, s3);
-				Vmla(s5, s13, s3);
-				Vmla(s6, s14, s3);
-				Vmla(s7, s15, s3);
-
-				Vstm(rdp, NO_WRITE_BACK, DRegisterList(d2, 2));
-#else
-				//this fits really nicely to NEON !
-				// TODO
-				Vldm(d16,r2,8);
-				Vldm(d0,r1,2);
-
-				Vmla(q2,q8,d0,0);
-				Vmla(q2,q9,d0,1);
-				Vmla(q2,q10,d1,0);
-				Vmla(q2,q11,d1,1);
-				Vstm(d4,rdp,2);
-#endif
+				Vmul(F32, q1, q8, d0, 0);
+				Vmla(F32, q1, q9, DRegisterLane(d0, 1));
+				Vmla(F32, q1, q10, DRegisterLane(d1, 0));
+				Vmla(F32, q1, q11, DRegisterLane(d1, 1));
+				Vstm(r0, NO_WRITE_BACK, DRegisterList(d2, 2));
 			}
 			break;
-			*/
+		}
+#endif
 		case shop_frswap:
 			Sub(r0, r8, -op->rs1.reg_nofs());
 			Sub(r1, r8, -op->rd.reg_nofs());
@@ -2150,20 +2446,125 @@ void Arm32Assembler::compileOp(RuntimeBlockInfo* block, shil_opcode* op, bool op
 	}
 }
 
+#if defined(__ANDROID__) && defined(__ARM_FEATURE_IDIV)
+// A self-branch that only reloads a word and tests it for nonzero.
+// The address must survive each iteration. The runtime guard below
+// additionally restricts batching to the scheduler-owned Maple status.
+static bool isWordPoll(const RuntimeBlockInfo& block)
+{
+	if (block.BlockType != BET_Cond_0 || block.BranchBlock != block.vaddr
+			|| block.has_jcond || block.oplist.size() != 2)
+		return false;
+	const auto& load = block.oplist[0];
+	const auto& test = block.oplist[1];
+	return load.op == shop_readm && load.size == 4 && load.rs3.is_null()
+		&& load.rs1.is_r32i() && load.rs1._reg >= reg_r0 && load.rs1._reg <= reg_r15
+		&& load.rd.is_r32i() && load.rd._reg >= reg_r0 && load.rd._reg <= reg_r15
+		&& load.rd._reg != load.rs1._reg && load.rd2.is_null()
+		&& test.op == shop_test && test.rd.is_r32i() && test.rd._reg == reg_sr_T
+		&& test.rs1.is_r32i() && test.rs1._reg == load.rd._reg
+		&& test.rs2.is_r32i() && test.rs2._reg == load.rd._reg;
+}
+#endif
+
+#ifdef ARM32_FAST_VECTORS
+#include "queue_trace.h"
+extern u8 ta_fsm[2049];
+#include "vertex_loop.h"
+#endif
+
 void Arm32Assembler::compile(RuntimeBlockInfo* block, bool force_checks, bool optimise)
 {
 	block->code = (DynarecCodeEntryPtr)codeBuffer.get();
 
+#ifdef ARM32_FAST_VECTORS
+	if (!force_checks && !mmu_enabled() && addrspace::virtmemEnabled()
+			&& !settings.network.online && !config::GGPOEnable)
+	{
+		// A rejected region emits nothing. All entry guards fall through to
+		// the ordinary block, including its existing store-queue optimization.
+		if (fastVectors && codeBuffer.getFreeSpace() >= 32_KB && block->BlockType == BET_Cond_1
+				&& block->oplist.size() >= 8 && std::any_of(block->oplist.begin(), block->oplist.end(),
+					[](const shil_opcode& op) { return op.op == shop_ftrv; }))
+			vertex_loop::Region(*this, *block).compile();
+		emitQueueTrace(*this, *block);
+	}
+#endif
+
 	//reg alloc
 	static constexpr int alloc_regs[] = { 5, 6, 7, 9, 10, 11, -1 };
 	static constexpr int alloc_regs_mmu[] = { 5, 6, 7, 10, 11, -1 };
-	static constexpr int alloc_fpu[] = { 16, 17, 18, 19, 20, 21, 22, 23,
-					24, 25, 26, 27, 28, 29, 30, 31, -1 };
+	// The allocator pops from the back. Allocate even/odd pairs in D register order.
+	static constexpr int alloc_fpu[] = { 31, 30, 29, 28, 27, 26, 25, 24,
+					23, 22, 21, 20, 19, 18, 17, 16, -1 };
 	reg.DoAlloc(block, mmu_enabled() ? alloc_regs_mmu : alloc_regs, alloc_fpu);
 
 	u8* blk_start = GetCursorAddress<u8 *>();
 
-	//pre-load the first reg alloc operations, for better efficiency ..
+	#if defined(__ANDROID__) && !defined(STRICT_MODE)
+	if (settings.platform.isNaomi() && !force_checks && block->read_only
+			&& !block->temp_block && !mmu_enabled() && !settings.network.online && !config::GGPOEnable
+			&& block->BlockType == BET_Cond_0 && block->BranchBlock == block->vaddr
+			&& block->sh4_code_size == 12 && block->guest_opcodes == 6 && block->guest_cycles > 0)
+	{
+		u16 code[6];
+		if (const u8 *ptr = GetMemPtr(block->addr, sizeof(code)))
+		{
+			memcpy(code, ptr, sizeof(code));
+			if (const u32 regs = PioCopy::decode(code))
+			{
+				Mov(r0, regs);
+				Mov(r1, block->guest_cycles);
+				call((void *)PioCopy::run);
+			}
+		}
+	}
+	if (enableCountdown
+			&& !force_checks && !mmu_enabled() && !settings.network.online && !config::GGPOEnable
+			&& block->BlockType == BET_Cond_1 && block->BranchBlock < block->vaddr
+			&& block->oplist.size() == 2 && block->oplist[0].op == shop_readm && block->oplist[1].op == shop_test)
+	{
+		auto poll = std::make_unique<TimerPoll>();
+		poll->tail = block;
+		Mov(r0, (u32)poll.get());
+		call((void *)TimerPoll::run);
+		static_cast<DynaRBI *>(block)->poll = std::move(poll);
+	}
+	if (enableCountdown && !force_checks && !mmu_enabled() && !settings.network.online && !config::GGPOEnable
+			&& block->BlockType == BET_Cond_0 && block->BranchBlock < block->vaddr)
+	{
+		auto loop = std::make_unique<Countdown>();
+		if (loop->build(block, sh4ctx))
+		{
+			__android_log_print(ANDROID_LOG_INFO,"FCPerf","loop cost=%d guards=%zu",loop->cost,loop->inputs.size());
+			Mov(r0, (u32)loop.get());
+			call((void *)Countdown::run);
+			static_cast<DynaRBI *>(block)->loop = std::move(loop);
+		}
+	}
+	// Retain short writable blocks for guarded RAM polls. The normal
+	// code verification below still runs on every ordinary iteration.
+	if (enableCountdown && force_checks && !mmu_enabled() && !block->temp_block
+			&& !settings.network.online && !config::GGPOEnable && IsOnRam(block->addr)
+			&& block->sh4_code_size <= 128 && (block->addr & RAM_MASK) + block->sh4_code_size <= RAM_SIZE)
+	{
+		auto *info = static_cast<DynaRBI *>(block);
+		if (const u8 *bytes = GetMemPtr(block->addr, block->sh4_code_size))
+			info->pollCode.assign(bytes, bytes + block->sh4_code_size);
+		if (block->BlockType == BET_Cond_0 && block->BranchBlock < block->vaddr
+				&& block->oplist.size() == 2 && block->oplist[0].op == shop_readm
+				&& block->oplist[1].op == shop_test)
+		{
+			info->stablePoll = std::make_unique<StablePoll>(block);
+			Mov(r0, (u32)info->stablePoll.get());
+			call((void *)StablePoll::run);
+		}
+	}
+#endif
+	// Overlap the counter load with register preloads on in-order cores.
+	const bool earlyCounter = !force_checks && !mmu_enabled();
+	if (earlyCounter)
+		Ldr(r1, MemOperand(r8, ctxOffset(cycle_counter)));
 	if (!block->oplist.empty())
 		reg.OpBegin(&block->oplist[0], 0);
 
@@ -2179,39 +2580,35 @@ void Arm32Assembler::compile(RuntimeBlockInfo* block, bool force_checks, bool op
 		u32 addr = block->addr;
 		Mov(r0, addr);
 
-		s32 sz = block->sh4_code_size;
-		while (sz > 0)
+		// Keep the host base in scratch r3. Resolve each access separately
+		// so non-contiguous mappings and a final halfword still work.
+		uintptr_t base = 0;
+		for (s32 left = block->sh4_code_size; left > 0; left -= 4, addr += 4)
 		{
-			if (sz > 2)
+			const bool word = left > 2;
+			const auto ptr = (uintptr_t)GetMemPtr(addr, word ? 4 : 2);
+			if (ptr == 0)
+				continue;
+			if (base == 0 || ptr - base > (word ? 4095u : 255u))
 			{
-				u32* ptr = (u32*)GetMemPtr(addr, 4);
-				if (ptr != nullptr)
-				{
-					Mov(r2, (u32)ptr);
-					Ldr(r2, MemOperand(r2));
-					Mov(r1, *ptr);
-					Cmp(r1, r2);
-
-					jump(ngen_blockcheckfail, ne);
-				}
-				addr += 4;
-				sz -= 4;
+				base = ptr;
+				Mov(r3, base);
+			}
+			const MemOperand src(r3, int(ptr - base));
+			u32 expected = 0;
+			if (word)
+			{
+				Ldr(r2, src);
+				memcpy(&expected, (const void *)ptr, 4);
 			}
 			else
 			{
-				u16* ptr = (u16 *)GetMemPtr(addr, 2);
-				if (ptr != nullptr)
-				{
-					Mov(r2, (u32)ptr);
-					Ldrh(r2, MemOperand(r2));
-					Mov(r1, *ptr);
-					Cmp(r1, r2);
-
-					jump(ngen_blockcheckfail, ne);
-				}
-				addr += 2;
-				sz -= 2;
+				Ldrh(r2, src);
+				memcpy(&expected, (const void *)ptr, 2);
 			}
+			Mov(r1, expected);
+			Cmp(r1, r2);
+			jump(ngen_blockcheckfail, ne);
 		}
 	}
 	if (mmu_enabled() && block->has_fpu_op)
@@ -2221,15 +2618,37 @@ void Arm32Assembler::compile(RuntimeBlockInfo* block, bool force_checks, bool op
 	}
 
 	//scheduler
-	Ldr(r1, MemOperand(r8, ctxOffset(cycle_counter)));
+	if (!earlyCounter)
+		Ldr(r1, MemOperand(r8, ctxOffset(cycle_counter)));
 	Cmp(r1, 0);
-	Label cyclesRemaining;
-	B(pl, &cyclesRemaining);
-	Mov(r0, block->vaddr);
-	call(intc_sched);
-	Mov(r1, r0);
-	Bind(&cyclesRemaining);
+	// Fall through on the common path. intc_sched returns the new
+	// cycle count in r1, where the block already expects it.
+	// Keep the two PC materialization instructions off the hot path.
+	Label schedule;
+	Bl(mi, &schedule);
 	const u32 cycles = block->guest_cycles;
+#if defined(__ANDROID__) && defined(__ARM_FEATURE_IDIV)
+	if (!force_checks && !mmu_enabled() && isWordPoll(*block))
+	{
+		Label ordinary;
+		Cmp(r1, 0);
+		B(lt, &ordinary);
+		Bic(r2, reg.mapReg(block->oplist[0].rs1), 0xa0000000);
+		Mov(r3, SB_MDST_addr);
+		Cmp(r2, r3);
+		B(ne, &ordinary);
+		Mov(r2, (u32)&SB_MDST);
+		Ldr(r2, MemOperand(r2));
+		Cmp(r2, 0);
+		B(eq, &ordinary);
+		// Only the scheduler can complete DMA. Leave one actual iteration
+		// to set both registers and cross the same negative cycle boundary.
+		Mov(r2, cycles);
+		Udiv(r3, r1, r2);
+		Mls(r1, r3, r2, r1);
+		Bind(&ordinary);
+	}
+#endif
 	if (!ImmediateA32::IsImmediateA32(cycles))
 	{
 		Sub(r1, r1, cycles & ~3);
@@ -2241,6 +2660,11 @@ void Arm32Assembler::compile(RuntimeBlockInfo* block, bool force_checks, bool op
 	}
 	Str(r1, MemOperand(r8, ctxOffset(cycle_counter)));
 
+#ifdef ARM32_FAST_VECTORS
+	useVectors = fastVectors && !settings.network.online && !config::GGPOEnable;
+	matrixLoaded = false;
+	prefetched = 0;
+#endif
 	//compile the block's opcodes
 	shil_opcode* op;
 	for (size_t i = 0; i < block->oplist.size(); i++)
@@ -2252,10 +2676,38 @@ void Arm32Assembler::compile(RuntimeBlockInfo* block, bool force_checks, bool op
 		if (i != 0)
 			reg.OpBegin(op, i);
 
+#ifdef ARM32_FAST_VECTORS
+		reg.beforeOp(*op);
+		if (useVectors && op->op == shop_ftrv && i + 1 < block->oplist.size())
+		{
+			auto *next = &block->oplist[i + 1];
+			// FTRV works in place on aligned four-register FR groups.
+			if (next->op == shop_ftrv && op->rd._reg == op->rs1._reg
+					&& next->rd._reg == next->rs1._reg && next->rd._reg != op->rd._reg
+					&& next->rs2._reg == op->rs2._reg)
+			{
+				reg.OpEnd(op);
+				next->host_offs = GetCursorOffset();
+				reg.OpBegin(next, ++i);
+				transformPair(*op, *next);
+				reg.OpEnd(next);
+				matrixLoaded = true;
+				continue;
+			}
+		}
+#endif
 		compileOp(block, op, optimise);
-
+#ifdef ARM32_FAST_VECTORS
+		matrixLoaded = (useVectors && op->op == shop_ftrv)
+				|| (matrixLoaded && preservesMatrix(*op));
+		reg.finishOp(op);
+#else
 		reg.OpEnd(op);
+#endif
 	}
+#ifdef ARM32_FAST_VECTORS
+	reg.drain();
+#endif
 	if (block->BlockType == BET_Cond_0 || block->BlockType == BET_Cond_1)
 	{
 		// Store the arm reg containing sr.T in the block
@@ -2273,7 +2725,13 @@ void Arm32Assembler::compile(RuntimeBlockInfo* block, bool force_checks, bool op
 	block->relink_offset = GetCursorOffset();
 	block->relink_data = 0;
 
-	relinkBlock((DynaRBI *)block);
+	auto *compiled = static_cast<DynaRBI *>(block);
+	compiled->lastOp = block->oplist.empty() ? -1 : static_cast<int>(block->oplist.back().op);
+	compiled->lastOpSetsT = !block->oplist.empty() && block->oplist.back().rd._reg == reg_sr_T;
+	relinkBlock(compiled);
+	Bind(&schedule);
+	Mov(r0, block->vaddr);
+	jump(intc_sched);
 	Finalize();
 	codeBuffer.advance(GetCursorOffset());
 
@@ -2420,12 +2878,25 @@ void Arm32Assembler::genMainLoop()
 	Ldr(r0, MemOperand(r8, ctxOffset(CpuRunning)));
 	Cmp(r0, 0);
 	B(eq, &cleanup);
+	// Most timeslices end before the next device event. Avoid a C++ call
+	// in that case, leaving the full update to handle any pending IRQ.
+	Label fullUpdate;
+	Ldr(r2, MemOperand(r8, ctxOffset(sh4_sched_next)));
+	Ldr(r3, MemOperand(r8, ctxOffset(interrupt_pend)));
+	Cmp(r2, SH4_TIMESLICE);
+	B(lt, &fullUpdate);
+	Cmp(r3, 0);
+	B(ne, &fullUpdate);
+	Sub(r2, r2, SH4_TIMESLICE);
+	Str(r2, MemOperand(r8, ctxOffset(sh4_sched_next)));
+	Bx(lr);
+	Bind(&fullUpdate);
 	Mov(r4, lr);
 	call((void *)UpdateSystem_INTC);
 	Cmp(r0, 0);
 	B(ne, &do_iter);
 	Mov(lr, r4);
-	Ldr(r0, MemOperand(r8, ctxOffset(cycle_counter)));
+	Ldr(r1, MemOperand(r8, ctxOffset(cycle_counter)));
 	Bx(lr);
 // do_iter:
 	Bind(&do_iter);
@@ -2494,12 +2965,24 @@ void Arm32Assembler::genMainLoop()
 	Mov(r0, r1);
 	jump(ngen_blockcheckfail, ne);
 
+	// Polling the Maple DMA status is a hot loop on Naomi. The read
+	// handler just returns the live register. Keep all writes and DMA
+	// completion events on their normal paths.
+	const void *readWord = GetCursorAddress<const void *>();
+	Bic(r1, r0, 0xa0000000);
+	Mov(r2, SB_MDST_addr);
+	Cmp(r1, r2);
+	Mov(eq, r1, (u32)&SB_MDST);
+	Ldr(eq, r0, MemOperand(r1));
+	Bx(eq, lr);
+	jump((void *)addrspace::read32);
+
     // Memory handlers
     for (int s=0;s<6;s++)
 	{
 		const void* fn=s==0?(void*)addrspace::read8SX32:
 				 s==1?(void*)addrspace::read16SX32:
-				 s==2?(void*)addrspace::read32:
+				 s==2?readWord:
 				 s==3?(void*)addrspace::write8:
 				 s==4?(void*)addrspace::write16:
 				 s==5?(void*)addrspace::write32:
@@ -2581,7 +3064,13 @@ void Arm32Assembler::genMainLoop()
 void Arm32Dynarec::init(Sh4Context& sh4ctx, Sh4CodeBuffer& codeBuffer)
 {
 	INFO_LOG(DYNAREC, "Initializing the ARM32 dynarec");
+#ifdef ARM32_FAST_VECTORS
+	fastVectors = config::loadBool("cabinet", "FastVectors", true);
+#endif
 
+#if defined(__ANDROID__) && !defined(STRICT_MODE)
+	enableCountdown = config::loadBool("cabinet", "Countdown", true);
+#endif
 	ccmap[shop_test] = eq;
 	ccnmap[shop_test] = ne;
 

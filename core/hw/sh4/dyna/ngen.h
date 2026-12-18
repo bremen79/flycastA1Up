@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 // Header file for native generator interface
 
 #pragma once
@@ -138,6 +139,10 @@ public:
 	void Term() override;
 
 	void clear_temp_cache(bool full);
+#ifdef __ANDROID__
+	static void beginProfile(bool state);
+	static void profileVBlank();
+#endif
 
 	static Sh4Recompiler *Instance;
 };

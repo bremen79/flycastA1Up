@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
     Created on: Jun 5, 2019
 
@@ -24,8 +25,8 @@
 #include "hw/sh4/modules/mmu.h"
 #include "ssa.h"
 
-#include <deque>
-#include <map>
+#include <algorithm>
+#include <array>
 #include <vector>
 
 #define ssa_printf(...) DEBUG_LOG(DYNAREC, __VA_ARGS__)
@@ -39,17 +40,23 @@ public:
 
 	void DoAlloc(RuntimeBlockInfo* block, const nreg_t* regs_avail, const nregf_t* regsf_avail)
 	{
+		swapScratch();
 		this->block = block;
 		SSAOptimizer optim(block);
 		optim.AddVersionPass();
 
 		verify(host_gregs.empty());
+		const auto gstart = regs_avail;
 		while (*regs_avail != (nreg_t)-1)
-			host_gregs.push_back(*regs_avail++);
+			++regs_avail;
+		host_gregs.assign(gstart, regs_avail);
 
 		verify(host_fregs.empty());
+		const auto fstart = regsf_avail;
 		while (*regsf_avail != (nregf_t)-1)
-			host_fregs.push_back(*regsf_avail++);
+			++regsf_avail;
+		host_fregs.assign(fstart, regsf_avail);
+		active.reserve(host_gregs.size() + host_fregs.size());
 	}
 
 	void OpBegin(shil_opcode* op, int opid)
@@ -106,7 +113,7 @@ public:
 			{
 				for (u32 i = 0; i < op->rd.count(); i++)
 				{
-					verify(reg_alloced.count((Sh4RegType)(op->rd._reg + i)) == 0 || !reg_alloced[(Sh4RegType)(op->rd._reg + i)].write_back);
+					verify(allocated((Sh4RegType)(op->rd._reg + i)) == 0 || !reg_alloced[(Sh4RegType)(op->rd._reg + i)].write_back);
 					FlushReg((Sh4RegType)(op->rd._reg + i), true);
 				}
 			}
@@ -114,7 +121,7 @@ public:
 			{
 				for (u32 i = 0; i < op->rd2.count(); i++)
 				{
-					verify(reg_alloced.count((Sh4RegType)(op->rd2._reg + i)) == 0 || !reg_alloced[(Sh4RegType)(op->rd2._reg + i)].write_back);
+					verify(allocated((Sh4RegType)(op->rd2._reg + i)) == 0 || !reg_alloced[(Sh4RegType)(op->rd2._reg + i)].write_back);
 					FlushReg((Sh4RegType)(op->rd2._reg + i), true);
 				}
 			}
@@ -129,30 +136,14 @@ public:
 		for (Sh4RegType reg : pending_flushes)
 		{
 			verify(!reg_alloced[reg].write_back);
-			reg_alloced.erase(reg);
+			release(reg);
 		}
 		pending_flushes.clear();
 
-		// Flush normally
-		for (auto const& reg : reg_alloced)
-			FlushReg(reg.first, false);
-
-		// Hard flush all dirty regs. Useful for troubleshooting
-//		while (!reg_alloced.empty())
-//		{
-//			auto it = reg_alloced.begin();
-//
-//			if (it->second.dirty)
-//				it->second.write_back = true;
-//			FlushReg(it->first, true);
-//		}
-
-		// Final writebacks
-		if (op >= &block->oplist.back())
-		{
-			FlushAllRegs(false);
+		// Keep writeback order deterministic, including the final operation.
+		FlushAllRegs(false);
+		if (op == &block->oplist.back())
 			final_opend = true;
-		}
 	}
 
 	void SetOpnum(int num)
@@ -230,16 +221,16 @@ public:
 
 	bool reg_used(nreg_t host_reg)
 	{
-		for (auto const& reg : reg_alloced)
-			if ((nreg_t)reg.second.host_reg == host_reg && !IsFloat(reg.first))
+		for (auto id : active)
+			if ((nreg_t)reg_alloced[id].host_reg == host_reg && !IsFloat(id))
 				return true;
 		return false;
 	}
 
 	bool regf_used(nregf_t host_reg)
 	{
-		for (auto const& reg : reg_alloced)
-			if ((nregf_t)reg.second.host_reg == host_reg && IsFloat(reg.first))
+		for (auto id : active)
+			if ((nregf_t)reg_alloced[id].host_reg == host_reg && IsFloat(id))
 				return true;
 		return false;
 	}
@@ -248,11 +239,12 @@ public:
 		verify(final_opend || block->oplist.empty());
 		final_opend = false;
 		FlushAllRegs(true);
-		verify(reg_alloced.empty());
+		verify(active.empty());
 		verify(pending_flushes.empty());
 		block = NULL;
 		host_fregs.clear();
 		host_gregs.clear();
+		swapScratch();
 	}
 
 	virtual void Preload(u32 reg, nreg_t nreg) = 0;
@@ -277,13 +269,13 @@ private:
 
 	nreg_t mapg(Sh4RegType reg)
 	{
-		verify(reg_alloced.count(reg));
+		verify(allocated(reg));
 		return (nreg_t)reg_alloced[reg].host_reg;
 	}
 
 	nregf_t mapf(Sh4RegType reg)
 	{
-		verify(reg_alloced.count(reg));
+		verify(allocated(reg));
 		return (nregf_t)reg_alloced[reg].host_reg;
 	}
 
@@ -291,14 +283,14 @@ private:
 	{
 		if (!IsFloat(reg))
 			return false;
-		return reg_alloced.find(reg) != reg_alloced.end();
+		return allocated(reg);
 	}
 
 	bool IsAllocg(Sh4RegType reg)
 	{
 		if (IsFloat(reg))
 			return false;
-		return reg_alloced.find(reg) != reg_alloced.end();
+		return allocated(reg);
 	}
 
 	bool IsAllocAny(Sh4RegType reg)
@@ -328,21 +320,40 @@ private:
 		}
 	}
 
-	void FlushReg(Sh4RegType reg_num, bool hard)
+	// SH4 register IDs are dense. Index the allocation directly and keep
+	// only the active IDs sorted for spill decisions and writeback order.
+	bool allocated(Sh4RegType id) const
 	{
-		auto reg = reg_alloced.find(reg_num);
-		if (reg != reg_alloced.end())
+		return (unsigned)id < present.size() && present[id];
+	}
+
+	void acquire(Sh4RegType id)
+	{
+		verify((unsigned)id < present.size() && !present[id]);
+		present[id] = true;
+		active.insert(std::lower_bound(active.begin(), active.end(), id), id);
+	}
+
+	void release(Sh4RegType id)
+	{
+		verify(allocated(id));
+		present[id] = false;
+		active.erase(std::lower_bound(active.begin(), active.end(), id));
+	}
+
+	void FlushReg(Sh4RegType id, bool hard)
+	{
+		if (!allocated(id))
+			return;
+		auto& entry = reg_alloced[id];
+		WriteBackReg(id, entry);
+		if (hard)
 		{
-			WriteBackReg(reg->first, reg->second);
-			if (hard)
-			{
-				u32 host_reg = reg->second.host_reg;
-				reg_alloced.erase(reg);
-				if (IsFloat(reg_num))
-					host_fregs.push_front((nregf_t)host_reg);
-				else
-					host_gregs.push_front((nreg_t)host_reg);
-			}
+			release(id);
+			if (IsFloat(id))
+				host_fregs.insert(host_fregs.begin(), (nregf_t)entry.host_reg);
+			else
+				host_gregs.insert(host_gregs.begin(), (nreg_t)entry.host_reg);
 		}
 	}
 
@@ -350,13 +361,13 @@ private:
 	{
 		if (hard)
 		{
-			while (!reg_alloced.empty())
-				FlushReg(reg_alloced.begin()->first, true);
+			while (!active.empty())
+				FlushReg(active.front(), true);
 		}
 		else
 		{
-			for (auto const& reg : reg_alloced)
-				FlushReg(reg.first, false);
+			for (auto id : active)
+				WriteBackReg(id, reg_alloced[id]);
 		}
 	}
 
@@ -367,8 +378,7 @@ private:
 		for (u32 i = 0; i < param.count(); i++)
 		{
 			Sh4RegType sh4reg = (Sh4RegType)(param._reg + i);
-			auto it = reg_alloced.find(sh4reg);
-			if (it == reg_alloced.end())
+			if (!allocated(sh4reg))
 			{
 				u32 host_reg;
 				if (param.is_r32i())
@@ -391,6 +401,7 @@ private:
 					host_reg = host_fregs.back();
 					host_fregs.pop_back();
 				}
+				acquire(sh4reg);
 				reg_alloced[sh4reg] = { host_reg, param.version[i], false, false };
 				if (!fast_forwarding)
 				{
@@ -445,8 +456,7 @@ private:
 		for (u32 i = 0; i < param.count(); i++)
 		{
 			Sh4RegType sh4reg = (Sh4RegType)(param._reg + i);
-			auto it = reg_alloced.find(sh4reg);
-			if (it == reg_alloced.end())
+			if (!allocated(sh4reg))
 			{
 				u32 host_reg;
 				if (param.is_r32i())
@@ -469,6 +479,7 @@ private:
 					host_reg = host_fregs.back();
 					host_fregs.pop_back();
 				}
+				acquire(sh4reg);
 				reg_alloced[sh4reg] = { host_reg, param.version[i], NeedsWriteBack(sh4reg, param.version[i]), true };
 				if (param.is_r32i())
 					ssa_printf("   %s.%d -> %cx %s", name_reg(sh4reg).c_str(), param.version[i], 'a' + host_reg, reg_alloced[sh4reg].write_back ? "(wb)" : "");
@@ -492,14 +503,14 @@ private:
 		Sh4RegType spilled_reg = Sh4RegType::NoReg;
 		int latest_use = -1;
 
-		for (auto const& reg : reg_alloced)
+		for (auto id : active)
 		{
-			if (IsFloat(reg.first) != freg)
+			if (IsFloat(id) != freg)
 				continue;
 			// Don't spill already spilled regs
 			bool pending = false;
 			for (auto& pending_reg : pending_flushes)
-				if (pending_reg == reg.first)
+				if (pending_reg == id)
 				{
 					pending = true;
 					break;
@@ -509,7 +520,7 @@ private:
 
 			// Don't spill current op scalar dest regs
 			shil_opcode* op = &block->oplist[opnum];
-			if (DefsReg(op, reg.first, false))
+			if (DefsReg(op, id, false))
 				continue;
 
 			// Find the first use, but ignore vec ops
@@ -518,7 +529,7 @@ private:
 			{
 				op = &block->oplist[i];
 				// Vector ops don't use reg alloc
-				if (UsesReg(op, reg.first, reg.second.version, false))
+				if (UsesReg(op, id, reg_alloced[id].version, false))
 				{
 					first_use = i;
 					break;
@@ -527,13 +538,13 @@ private:
 			if (first_use == -1)
 			{
 				latest_use = -1;
-				spilled_reg = reg.first;
+				spilled_reg = id;
 				break;
 			}
 			if (first_use > latest_use && first_use > opnum)
 			{
 				latest_use = first_use;
-				spilled_reg = reg.first;
+				spilled_reg = id;
 			}
 		}
 		if (latest_use != -1)
@@ -550,16 +561,16 @@ private:
 			FlushReg(spilled_reg, true);
 		else
 		{
-			// Delay the eviction of spilled regs from the map due to dest register allocation.
+			// Delay the eviction of spilled regs due to dest register allocation.
 			// It's possible that the same host reg is allocated to a source operand
 			// and to the (future) dest operand. In this case we want to keep both mappings
 			// until the current op is done.
 			WriteBackReg(spilled_reg, reg_alloced[spilled_reg]);
 			u32 host_reg = reg_alloced[spilled_reg].host_reg;
 			if (IsFloat(spilled_reg))
-				host_fregs.push_front((nregf_t)host_reg);
+				host_fregs.insert(host_fregs.begin(), (nregf_t)host_reg);
 			else
-				host_gregs.push_front((nreg_t)host_reg);
+				host_gregs.insert(host_gregs.begin(), (nreg_t)host_reg);
 			pending_flushes.push_back(spilled_reg);
 		}
 	}
@@ -654,10 +665,27 @@ private:
 #endif
 
 	RuntimeBlockInfo* block = NULL;
-	std::deque<nreg_t> host_gregs;
-	std::deque<nregf_t> host_fregs;
+	std::vector<nreg_t> host_gregs;
+	std::vector<nregf_t> host_fregs;
 	std::vector<Sh4RegType> pending_flushes;
-	std::map<Sh4RegType, reg_alloc> reg_alloced;
+	std::array<reg_alloc, sh4_reg_count> reg_alloced;
+	std::array<bool, sh4_reg_count> present{};
+	std::vector<Sh4RegType> active;
+	// Recycle only empty storage, keeping the state of each allocation local.
+	void swapScratch()
+	{
+		struct Scratch
+		{
+			std::vector<nreg_t> g;
+			std::vector<nregf_t> f;
+			std::vector<Sh4RegType> pending, ids;
+		};
+		static thread_local Scratch scratch;
+		host_gregs.swap(scratch.g);
+		host_fregs.swap(scratch.f);
+		pending_flushes.swap(scratch.pending);
+		active.swap(scratch.ids);
+	}
 	int opnum = 0;
 
 	bool final_opend = false;

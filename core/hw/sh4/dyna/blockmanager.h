@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 #pragma once
 
 #include "types.h"
@@ -13,7 +14,7 @@ typedef std::shared_ptr<RuntimeBlockInfo> RuntimeBlockInfoPtr;
 
 struct RuntimeBlockInfo
 {
-	bool Setup(u32 pc,fpscr_t fpu_cfg);
+	bool Setup(u32 pc, fpscr_t fpu_cfg, bool speculative = false);
 
 	u32 addr;
 	u32 vaddr;
@@ -93,6 +94,7 @@ static inline bool bm_IsRamPageProtected(u32 addr)
 
 #if FEAT_SHREC != DYNAREC_NONE
 
+bool bm_RamPageHasCode(u32 addr);
 bool bm_RamWriteAccess(void *p);
 void bm_RamWriteAccess(u32 addr);
 void bm_LockPage(u32 addr, u32 size = PAGE_SIZE);

@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
 	Tiny cute block manager. Doesn't keep block graphs or anything fancy ...
 	Its based on a simple hashed-lists idea
@@ -513,6 +514,8 @@ void RuntimeBlockInfo::SetProtectedFlags()
 		block_list.insert(this);
 	}
 }
+
+bool bm_RamPageHasCode(u32 addr) { return !blocks_per_page[(addr & RAM_MASK) / PAGE_SIZE].empty(); }
 
 void bm_RamWriteAccess(u32 addr)
 {
