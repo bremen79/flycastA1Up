@@ -120,7 +120,9 @@ Option<bool> IntegerScale("rend.IntegerScale", false);
 Option<bool> LinearInterpolation("rend.LinearInterpolation", true);
 Option<bool> VSync("rend.vsync", true);
 Option<int64_t> PixelBufferSize("rend.PixelBufferSize", 512_MB);
+#ifndef FLYCAST_MALI_G52
 Option<int> AnisotropicFiltering("rend.AnisotropicFiltering", 1);
+#endif
 Option<int> TextureFiltering("rend.TextureFiltering", 0); // Default
 Option<bool> ThreadedRendering("rend.ThreadedRendering", true);
 Option<bool> VblankPacing("");

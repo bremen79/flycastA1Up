@@ -46,13 +46,22 @@ endif()
 
 cmrc_add_resources(flycast-resources fonts/biosfont.bin.zip)
 
-cmrc_add_resources(flycast-resources
-	WHENCE resources
-	resources/i18n/fr.po
-	resources/i18n/hu.po
-	resources/i18n/ja.po
-	resources/i18n/pt_BR.po
-	resources/i18n/sv.po
-	resources/i18n/zh_CN.po
-	resources/i18n/zh_HK.po
-	resources/i18n/zh_TW.po)
+# FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
+set(catalog_root "${CMAKE_CURRENT_SOURCE_DIR}/resources")
+if(FLYCAST_MALI_G52)
+    set(catalog_root "${CMAKE_CURRENT_BINARY_DIR}/cabinet-resources")
+endif()
+foreach(lang IN ITEMS fr hu ja pt_BR sv zh_CN zh_HK zh_TW)
+    set(catalog "${catalog_root}/i18n/${lang}.po")
+    if(FLYCAST_MALI_G52)
+        # The APK embeds whole PO files, including strings excluded by the C++ preprocessor.
+        set(source_po "${CMAKE_CURRENT_SOURCE_DIR}/resources/i18n/${lang}.po")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source_po}")
+        file(READ "${source_po}" translations)
+        string(REGEX REPLACE
+            "(#[^\n]*\n)*msgid \"(Anisotropic Filtering|Higher values make textures viewed at oblique angles[^\n]*)\"\nmsgstr [^\n]*(\n\"[^\n]*\")*\n"
+            "" translations "${translations}")
+        file(GENERATE OUTPUT "${catalog}" CONTENT "${translations}")
+    endif()
+    cmrc_add_resources(flycast-resources WHENCE "${catalog_root}" "${catalog}")
+endforeach()

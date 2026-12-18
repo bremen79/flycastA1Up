@@ -439,6 +439,7 @@ void gui_settings_video()
     			T("Helps with texture corruption and depth issues on AMD GPUs. Can also help Intel GPUs in some cases."));
     	OptionCheckbox(T("Copy Rendered Textures to VRAM"), config::RenderToTextureBuffer,
     			T("Copy rendered-to textures back to VRAM. Slower but accurate"));
+#ifndef FLYCAST_MALI_G52
 		const std::array<int, 5> aniso{ 1, 2, 4, 8, 16 };
         const std::array<std::string, 5> anisoText{ T("Disabled"), "2x", "4x", "8x", "16x" };
         u32 afSelected = 0;
@@ -480,6 +481,7 @@ void gui_settings_video()
         ImGui::Text("%s", T("Anisotropic Filtering"));
         ImGui::SameLine();
         ShowHelpMarker(T("Higher values make textures viewed at oblique angles look sharper, but are more demanding on the GPU. This option only has a visible impact on mipmapped textures."));
+#endif
 
     	ImGui::Text("%s", T("Texture Filtering:"));
     	ImGui::Columns(3, "textureFiltering", false);

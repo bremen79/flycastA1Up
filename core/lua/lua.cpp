@@ -174,7 +174,9 @@ CONFIG_ACCESSORS(AutoSkipFrame)
 CONFIG_ACCESSORS(RenderResolution)
 CONFIG_ACCESSORS(VSync)
 CONFIG_ACCESSORS(PixelBufferSize)
+#ifndef FLYCAST_MALI_G52
 CONFIG_ACCESSORS(AnisotropicFiltering)
+#endif
 CONFIG_ACCESSORS(TextureFiltering)
 CONFIG_ACCESSORS(ThreadedRendering)
 
@@ -524,7 +526,9 @@ static void luaRegister(lua_State *L)
 					CONFIG_PROPERTY(RenderResolution, int)
 					CONFIG_PROPERTY(VSync, bool)
 					CONFIG_PROPERTY(PixelBufferSize, u64)
+#ifndef FLYCAST_MALI_G52
 					CONFIG_PROPERTY(AnisotropicFiltering, int)
+#endif
 					CONFIG_PROPERTY(TextureFiltering, int)
 					CONFIG_PROPERTY(ThreadedRendering, bool)
 				.endNamespace()
