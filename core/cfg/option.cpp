@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
 	Copyright 2021 flyinghead
 
@@ -51,6 +52,7 @@ Option<int> AudioBufferSize("aica.BufferSize", 5644);	// 128 ms
 #else
 Option<int> AudioBufferSize("aica.BufferSize", 2822);	// 64 ms
 #endif
+#ifndef FLYCAST_MALI_G52
 Option<bool> AutoLatency("aica.AutoLatency",
 #ifdef __ANDROID__
 		true
@@ -60,6 +62,7 @@ Option<bool> AutoLatency("aica.AutoLatency",
 		);
 
 OptionString AudioBackend("backend", "auto", "audio");
+#endif
 AudioVolumeOption AudioVolume;
 Option<bool> VmuSound("VmuSound", false, "audio");
 
@@ -86,6 +89,16 @@ Option<bool> Fog("rend.Fog", true);
 Option<bool> FloatVMUs("rend.FloatVMUs");
 Option<bool> Rotate90("rend.Rotate90");
 Option<bool> PerStripSorting("rend.PerStripSorting");
+Option<bool> FastGeometry("rend.FastGeometry", false);
+#ifdef FLYCAST_MALI_G52
+Option<bool> CRT("rend.CRT", false);
+Option<int> CRTScanLow("rend.ZfastScanLow", 60);
+Option<int> CRTScanHigh("rend.ZfastScanHigh", 8);
+Option<int> CRTBoost("rend.ZfastBoost", 125);
+Option<int> CRTMask("rend.ZfastMask", 25);
+Option<int> CRTFade("rend.ZfastFade", 80);
+Option<int> CRTSharpness("rend.ZfastSharpness", 70);
+#endif
 #ifdef __APPLE__
 Option<bool> DelayFrameSwapping("rend.DelayFrameSwapping", false);
 #else

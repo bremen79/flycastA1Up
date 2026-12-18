@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
 	Copyright 2021 flyinghead
 
@@ -424,6 +425,12 @@ public:
 #endif
 		) {}
 
+
+#ifdef FLYCAST_MALI_G52
+	// A native build may share a configuration with the Vulkan release.
+	// Select the menu context without changing that release's preference.
+	void load() override { override(RenderType::OpenGL); }
+#endif
 	RenderType& operator=(const RenderType& v) { set(v); return value; }
 
 	void reset() override {
@@ -456,6 +463,16 @@ extern Option<bool> Fog;
 extern Option<bool> FloatVMUs;
 extern Option<bool> Rotate90;
 extern Option<bool> PerStripSorting;
+extern Option<bool> FastGeometry;
+#ifdef FLYCAST_MALI_G52
+extern Option<bool> CRT;
+extern Option<int> CRTScanLow;
+extern Option<int> CRTScanHigh;
+extern Option<int> CRTBoost;
+extern Option<int> CRTMask;
+extern Option<int> CRTFade;
+extern Option<int> CRTSharpness;
+#endif
 extern Option<bool> DelayFrameSwapping;	// Delay swapping frame until FB_R_SOF matches FB_W_SOF
 extern Option<bool> WidescreenGameHacks;
 extern std::array<Option<int>, 4> CrosshairColor;
