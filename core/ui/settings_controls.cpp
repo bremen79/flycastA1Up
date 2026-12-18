@@ -1038,6 +1038,9 @@ void gui_settings_controls(std::array<bool, 4>& mapleDevicesChanges, std::array<
 {
 	uiLanguageHandler.init();
 
+#ifdef FLYCAST_MALI_G52
+	bool hasMouse = false;
+#endif
 	header(T("Physical Devices"));
     {
 		if (ImGui::BeginTable("physicalDevices", 5, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoSavedSettings))
@@ -1067,8 +1070,10 @@ void gui_settings_controls(std::array<bool, 4>& mapleDevicesChanges, std::array<
 				if (!gamepad)
 					continue;
 #ifdef FLYCAST_MALI_G52
-				if (gamepad->is_virtual_gamepad())
+				if (gamepad->is_virtual_gamepad() || dynamic_cast<TouchMouse *>(gamepad.get()))
 					continue;
+				if (dynamic_cast<Mouse *>(gamepad.get()))
+					hasMouse = true;
 #endif
 				ImGui::TableNextRow();
 				ImGui::TableSetColumnIndex(0);
@@ -1137,8 +1142,13 @@ void gui_settings_controls(std::array<bool, 4>& mapleDevicesChanges, std::array<
 		}
     }
 
-	ImGui::Spacing();
-	OptionSlider(T("Mouse sensitivity"), config::MouseSensitivity, 1, 500);
+#ifdef FLYCAST_MALI_G52
+	if (hasMouse)
+#endif
+	{
+		ImGui::Spacing();
+		OptionSlider(T("Mouse sensitivity"), config::MouseSensitivity, 1, 500);
+	}
 #if defined(_WIN32) && !defined(TARGET_UWP)
 	OptionCheckbox(T("Use Raw Input"), config::UseRawInput, T("Supports multiple pointing devices (mice, light guns) and keyboards"));
 #endif
