@@ -1,6 +1,7 @@
 // FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+#include "cabinet.h"
 #include "job_manager.h"
 #include "placement.h"
 #include <android/hardware_buffer.h>
@@ -263,8 +264,14 @@ class Display
 				return;
 			const bool post = state == State::Post;
 			lock.unlock();
-			const bool ok = !post || output.show(image, fence);
-			DisplayBuffer *next = ok ? output.acquire(scale) : nullptr;
+			DisplayBuffer *next = nullptr;
+			{
+				// Include BufferQueue backpressure and the release fence, but
+				// never count time waiting for the renderer to submit a frame.
+				cabinet::PresentScope presenting(cabinet::asyncPresentStart);
+				if (!post || output.show(image, fence))
+					next = output.acquire(scale);
+			}
 			lock.lock();
 			image = next;
 			state = next ? State::Ready : State::Failed;

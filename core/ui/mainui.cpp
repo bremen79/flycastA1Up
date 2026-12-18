@@ -116,7 +116,7 @@ void mainui_loop(bool forceStart)
 		if (mainui_rend_frame() && imguiDriver != nullptr)
 		{
 			try {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(FLYCAST_MALI_G52)
 				cabinet::PresentScope presenting;
 #endif
 				imguiDriver->present();
