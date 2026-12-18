@@ -1,9 +1,8 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 package com.flycast.emulator.emu;
 
 import android.content.Context;
-import android.content.SharedPreferences;
 import android.os.Build;
-import android.preference.PreferenceManager;
 import android.util.AttributeSet;
 import android.util.DisplayMetrics;
 import android.util.Log;
@@ -13,7 +12,6 @@ import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
-import android.view.View;
 import android.view.WindowInsets;
 
 import com.flycast.emulator.BaseGLActivity;
@@ -36,19 +34,14 @@ public class NativeGLView extends SurfaceView implements SurfaceHolder.Callback 
         setFocusableInTouchMode(true);
         requestFocus();
 
-        setOnSystemUiVisibilityChangeListener (new OnSystemUiVisibilityChangeListener() {
-            public void onSystemUiVisibilityChange(int visibility) {
-                if ((visibility & SYSTEM_UI_FLAG_FULLSCREEN) == 0) {
-                    NativeGLView.this.setSystemUiVisibility(
-                            SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                                    | SYSTEM_UI_FLAG_FULLSCREEN
-                                    | SYSTEM_UI_FLAG_HIDE_NAVIGATION);
-                    requestLayout();
-                }
-            }
+        // Save storage is prepared asynchronously. The window can already
+        // have focus when this SurfaceView replaces the progress message.
+        // Set the layout flags before the first surface is measured.
+        enterFullscreen();
+        setOnSystemUiVisibilityChangeListener(visibility -> {
+            if ((visibility & SYSTEM_UI_FLAG_FULLSCREEN) == 0)
+                enterFullscreen();
         });
-
-        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
 
         this.setLayerType(LAYER_TYPE_HARDWARE, null);
     }
@@ -149,16 +142,18 @@ public class NativeGLView extends SurfaceView implements SurfaceHolder.Callback 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) {
-            setSystemUiVisibility(
-                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                            | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                            | View.SYSTEM_UI_FLAG_FULLSCREEN
-                            | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
-            requestLayout();
-        }
+        if (hasFocus)
+            enterFullscreen();
+    }
+
+    private void enterFullscreen() {
+        setSystemUiVisibility(SYSTEM_UI_FLAG_LAYOUT_STABLE
+                | SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                | SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                | SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                | SYSTEM_UI_FLAG_FULLSCREEN
+                | SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+        requestLayout();
     }
 
     public void setVGamepadEditMode(boolean editing)
