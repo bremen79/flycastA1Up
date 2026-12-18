@@ -33,8 +33,9 @@
 static void gui_settings_advanced()
 {
 #if FEAT_SHREC != DYNAREC_NONE
-    header(T("CPU Mode"));
     {
+#ifndef FLYCAST_MALI_G52
+		header(T("CPU Mode"));
 		ImGui::Columns(2, "cpu_modes", false);
 		OptionRadioButton(T("Dynarec"), config::DynarecEnabled, true,
 				T("Use the dynamic recompiler. Recommended in most cases"));
@@ -42,6 +43,7 @@ static void gui_settings_advanced()
 		OptionRadioButton(T("Interpreter"), config::DynarecEnabled, false,
 				T("Use the interpreter. Very slow but may help in case of a dynarec problem"));
 		ImGui::Columns(1, nullptr, false);
+#endif
 
 		OptionSlider(T("SH4 Clock"), config::Sh4Clock, 100, 300,
 				T("Over/Underclock the main SH4 CPU. Default is 200 MHz. Other values may crash, freeze or trigger unexpected nuclear reactions."),

@@ -1155,7 +1155,8 @@ endif()
 
 add_subdirectory(core/rend)
 
-if(ENABLE_GDB_SERVER)
+# The debugger switches to the interpreter on interrupt.
+if(ENABLE_GDB_SERVER AND NOT FLYCAST_MALI_G52)
 
 	target_sources(${PROJECT_NAME} PRIVATE
 		core/debug/gdb_server.cpp)

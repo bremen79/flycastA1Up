@@ -25,7 +25,9 @@ namespace config {
 
 // Dynarec
 
+#ifndef FLYCAST_MALI_G52
 Option<bool> DynarecEnabled("Dynarec.Enabled", true);
+#endif
 Option<int> Sh4Clock("Sh4Clock", 200);
 
 // General

@@ -350,7 +350,11 @@ using OptionString = Option<std::string>;
 
 // Dynarec
 
+#ifdef FLYCAST_MALI_G52
+inline constexpr bool DynarecEnabled = true;
+#else
 extern Option<bool> DynarecEnabled;
+#endif
 #ifndef LIBRETRO
 extern Option<int> Sh4Clock;
 #endif

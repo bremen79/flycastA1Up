@@ -190,7 +190,9 @@ CONFIG_ACCESSORS(AudioBackend)
 CONFIG_ACCESSORS(AudioVolume)
 
 // Advanced
+#ifndef FLYCAST_MALI_G52
 CONFIG_ACCESSORS(DynarecEnabled)
+#endif
 CONFIG_ACCESSORS(SerialConsole)
 CONFIG_ACCESSORS(SerialPTY)
 CONFIG_ACCESSORS(UseReios)
@@ -544,7 +546,9 @@ static void luaRegister(lua_State *L)
 				.endNamespace()
 
 				.beginNamespace("advanced")
+#ifndef FLYCAST_MALI_G52
 					CONFIG_PROPERTY(DynarecEnabled, bool)
+#endif
 					CONFIG_PROPERTY(SerialConsole, bool)
 					CONFIG_PROPERTY(SerialPTY, bool)
 					CONFIG_PROPERTY(UseReios, bool)

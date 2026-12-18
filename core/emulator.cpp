@@ -910,7 +910,9 @@ void loadGameSpecificSettings()
 	if (settings.raHardcoreMode)
 	{
 		config::WidescreenGameHacks.override(false);
+#ifndef FLYCAST_MALI_G52
 		config::DynarecEnabled.override(true);
+#endif
 	}
 }
 
