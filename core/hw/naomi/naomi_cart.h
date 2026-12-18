@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 #pragma once
 
 #include "types.h"
@@ -60,6 +61,8 @@ public:
 	virtual u32 ReadMem(u32 address, u32 size) = 0;
 	virtual void WriteMem(u32 address, u32 data, u32 size) = 0;
 
+	// Copy consecutive ROM words and advance the offset, or leave both untouched.
+	virtual bool copyPio(u8 *, u32) { return false; }
 	virtual bool Read(u32 offset, u32 size, void* dst);
 	virtual bool Write(u32 offset, u32 size, u32 data);
 	virtual void* GetPtr(u32 offset, u32& size);
@@ -116,6 +119,7 @@ class M2Cartridge : public NaomiCartridge
 {
 public:
 	M2Cartridge(u32 size) : NaomiCartridge(size) {}
+	bool copyPio(u8 *out, u32 size) override;
 
 	bool Read(u32 offset, u32 size, void* dst) override;
 	bool Write(u32 offset, u32 size, u32 data) override;

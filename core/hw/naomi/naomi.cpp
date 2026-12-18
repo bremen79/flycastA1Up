@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
 	This file is part of Flycast.
 
@@ -79,6 +80,11 @@ void NaomiGameIDWrite(const u16 data)
 u16 NaomiGameIDRead()
 {
 	return romSerialId.readSDA() << 15;
+}
+
+bool copyNaomiPio(u8 *out, u32 size)
+{
+	return !multiboard && CurrentCartridge && CurrentCartridge->copyPio(out, size);
 }
 
 u32 ReadMem_naomi(u32 address, u32 size)

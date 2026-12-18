@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
 	This file is part of reicast.
 
@@ -1078,6 +1079,23 @@ void NaomiCartridge::Deserialize(Deserializer& deser)
 	deser >> DmaOffset;
 	deser >> DmaCount;
 	Cartridge::Deserialize(deser);
+}
+
+// Sequential, plain ROM only. Leave protected, non-incrementing, and
+// bank-crossing reads to the ordinary path.
+bool M2Cartridge::copyPio(u8 *out, u32 size)
+{
+	if (!RomPioAutoIncrement || (size & 1) || (RomPioOffset & 0x40000001)
+			|| size > 0x400000 - (RomPioOffset & 0x3fffff))
+		return false;
+	u32 offset = RomPioOffset & 0x1fffffff;
+	if (!(RomPioOffset & 0x20000000))
+		offset = (offset & 0x103fffff) | ((offset & 0x07c00000) << 1);
+	if (offset >= RomSize || size > RomSize - offset)
+		return false;
+	memcpy(out, RomPtr + offset, size);
+	RomPioOffset += size;
+	return true;
 }
 
 bool M2Cartridge::Read(u32 offset, u32 size, void* dst)

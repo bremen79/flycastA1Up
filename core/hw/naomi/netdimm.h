@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
 	Copyright 2023 flyinghead
 
@@ -32,6 +33,9 @@ public:
 	void Deserialize(Deserializer &deser) override;
 
 protected:
+#ifdef FLYCAST_MALI_G52
+	bool writableDimm() const override { return true; }
+#endif
 	void process() override;
 	int schedCallback() override;
 
@@ -110,10 +114,10 @@ private:
 		sock_t fd = INVALID_SOCKET;
 		bool connecting = false;
 		bool receiving = false;
-		u8 *recvData = nullptr;
+		u32 recvOffset = 0;
 		u32 recvLen = 0;
 		bool sending = false;
-		const u8 *sendData = nullptr;
+		u32 sendOffset = 0;
 		u32 sendLen = 0;
 		u64 connectTimeout = 0;
 		u64 connectTime = 0;
@@ -124,6 +128,7 @@ private:
 		int lastError = 0;
 	};
 	std::vector<Socket> sockets;
+	int transfer(sock_t fd, u32 offset, u32 len, bool sending);
 	bool dnsInProgress = false;
 	u32 serverIp = 0; //0x0100007f for testing only
 	bool finalTuned = false;

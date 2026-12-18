@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
  * gdcartridge.cpp
  *
@@ -127,7 +128,7 @@ const u32 DES_RIGHTSWAP[] = {
 	0x00000001, 0x01000001, 0x00010001, 0x01010001, 0x00000101, 0x01000101, 0x00010101, 0x01010101,
 };
 
-const u32 DES_SBOX1[] = {
+constexpr u32 DES_SBOX1[] = {
 	0x00808200, 0x00000000, 0x00008000, 0x00808202, 0x00808002, 0x00008202, 0x00000002, 0x00008000,
 	0x00000200, 0x00808200, 0x00808202, 0x00000200, 0x00800202, 0x00808002, 0x00800000, 0x00000002,
 	0x00000202, 0x00800200, 0x00800200, 0x00008200, 0x00008200, 0x00808000, 0x00808000, 0x00800202,
@@ -138,7 +139,7 @@ const u32 DES_SBOX1[] = {
 	0x00000202, 0x00800200, 0x00800200, 0x00000000, 0x00008002, 0x00008200, 0x00000000, 0x00808002
 };
 
-const u32 DES_SBOX2[] = {
+constexpr u32 DES_SBOX2[] = {
 	0x40084010, 0x40004000, 0x00004000, 0x00084010, 0x00080000, 0x00000010, 0x40080010, 0x40004010,
 	0x40000010, 0x40084010, 0x40084000, 0x40000000, 0x40004000, 0x00080000, 0x00000010, 0x40080010,
 	0x00084000, 0x00080010, 0x40004010, 0x00000000, 0x40000000, 0x00004000, 0x00084010, 0x40080000,
@@ -149,7 +150,7 @@ const u32 DES_SBOX2[] = {
 	0x00084000, 0x00000000, 0x40004000, 0x00004010, 0x40000000, 0x40080010, 0x40084010, 0x00084000
 };
 
-const u32 DES_SBOX3[] = {
+constexpr u32 DES_SBOX3[] = {
 	0x00000104, 0x04010100, 0x00000000, 0x04010004, 0x04000100, 0x00000000, 0x00010104, 0x04000100,
 	0x00010004, 0x04000004, 0x04000004, 0x00010000, 0x04010104, 0x00010004, 0x04010000, 0x00000104,
 	0x04000000, 0x00000004, 0x04010100, 0x00000100, 0x00010100, 0x04010000, 0x04010004, 0x00010104,
@@ -160,7 +161,7 @@ const u32 DES_SBOX3[] = {
 	0x04010000, 0x04000104, 0x00000104, 0x04010000, 0x00010104, 0x00000004, 0x04010004, 0x00010100
 };
 
-const u32 DES_SBOX4[] = {
+constexpr u32 DES_SBOX4[] = {
 	0x80401000, 0x80001040, 0x80001040, 0x00000040, 0x00401040, 0x80400040, 0x80400000, 0x80001000,
 	0x00000000, 0x00401000, 0x00401000, 0x80401040, 0x80000040, 0x00000000, 0x00400040, 0x80400000,
 	0x80000000, 0x00001000, 0x00400000, 0x80401000, 0x00000040, 0x00400000, 0x80001000, 0x00001040,
@@ -171,7 +172,7 @@ const u32 DES_SBOX4[] = {
 	0x80001000, 0x00001040, 0x00400000, 0x80401000, 0x00000040, 0x00400000, 0x00001000, 0x00401040
 };
 
-const u32 DES_SBOX5[] = {
+constexpr u32 DES_SBOX5[] = {
 	0x00000080, 0x01040080, 0x01040000, 0x21000080, 0x00040000, 0x00000080, 0x20000000, 0x01040000,
 	0x20040080, 0x00040000, 0x01000080, 0x20040080, 0x21000080, 0x21040000, 0x00040080, 0x20000000,
 	0x01000000, 0x20040000, 0x20040000, 0x00000000, 0x20000080, 0x21040080, 0x21040080, 0x01000080,
@@ -182,7 +183,7 @@ const u32 DES_SBOX5[] = {
 	0x00040080, 0x01000080, 0x20000080, 0x00040000, 0x00000000, 0x20040000, 0x01040080, 0x20000080
 };
 
-const u32 DES_SBOX6[] = {
+constexpr u32 DES_SBOX6[] = {
 	0x10000008, 0x10200000, 0x00002000, 0x10202008, 0x10200000, 0x00000008, 0x10202008, 0x00200000,
 	0x10002000, 0x00202008, 0x00200000, 0x10000008, 0x00200008, 0x10002000, 0x10000000, 0x00002008,
 	0x00000000, 0x00200008, 0x10002008, 0x00002000, 0x00202000, 0x10002008, 0x00000008, 0x10200008,
@@ -193,7 +194,7 @@ const u32 DES_SBOX6[] = {
 	0x00002000, 0x00200008, 0x10002008, 0x00000000, 0x10202000, 0x10000000, 0x00200008, 0x10002008
 };
 
-const u32 DES_SBOX7[] = {
+constexpr u32 DES_SBOX7[] = {
 	0x00100000, 0x02100001, 0x02000401, 0x00000000, 0x00000400, 0x02000401, 0x00100401, 0x02100400,
 	0x02100401, 0x00100000, 0x00000000, 0x02000001, 0x00000001, 0x02000000, 0x02100001, 0x00000401,
 	0x02000400, 0x00100401, 0x00100001, 0x02000400, 0x02000001, 0x02100000, 0x02100400, 0x00100001,
@@ -204,7 +205,7 @@ const u32 DES_SBOX7[] = {
 	0x00000000, 0x00100401, 0x02100000, 0x00000400, 0x02000001, 0x02000400, 0x00000400, 0x00100001
 };
 
-const u32 DES_SBOX8[] = {
+constexpr u32 DES_SBOX8[] = {
 	0x08000820, 0x00000800, 0x00020000, 0x08020820, 0x08000000, 0x08000820, 0x00000020, 0x08000000,
 	0x00020020, 0x08020000, 0x08020820, 0x00020800, 0x08020800, 0x00020820, 0x00000800, 0x00000020,
 	0x08020000, 0x08000020, 0x08000800, 0x00000820, 0x00020800, 0x00020020, 0x08020020, 0x08020800,
@@ -451,13 +452,270 @@ void GDCartridge::read_gdrom(Disc *gdrom, u32 sector, u8* dst, u32 count, LoadPr
 	gdrom->ReadSectors(sector + 150, count, dst, 2048, false, progress);
 }
 
+#ifdef FLYCAST_MALI_G52
+#include "imgread/read_hints.h"
+#include <sys/mman.h>
+#include <unistd.h>
+#include "cfg/option.h"
+#include "oslib/oslib.h"
+
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+
+struct GDCartridge::Staging
+{
+	ReadHints<8192, 128_MB> blocks;
+	std::vector<u32> plan;
+	enum Status : u8 { Empty, Planned, Ready, Ahead, Failed };
+	std::vector<Status> status;
+	// Network commands can write directly to the DIMM. Publish those
+	// blocks only on the emulation thread at the actual first read.
+	std::vector<std::unique_ptr<u8[]>> pending;
+	std::mutex mutex;
+	std::condition_variable changed;
+	std::thread worker;
+	bool stop = false;
+	size_t next = 0;
+	static constexpr u32 None = ~0u;
+	u32 demand = None;
+	u32 previous = None;
+	u32 ahead = 0, end = 0, unused = 0;
+
+	// Only this worker touches the disc while it is active. In particular,
+	// CHD's hunk buffer and decompressor are not shared between threads.
+	void run(GDCartridge& cart)
+	{
+		std::unique_lock<std::mutex> lock(mutex);
+		while (!stop)
+		{
+			u32 id = demand;
+			if (id == None)
+			{
+				// Keep the working set bounded even on random seeks.
+				while (ahead < end && status[ahead] != Empty)
+					++ahead;
+				if (ahead < end && unused < 256)
+					id = ahead++;
+				else
+				{
+					while (next < plan.size() && status[plan[next]] != Planned)
+						++next;
+					if (next == plan.size())
+					{
+						changed.wait(lock);
+						continue;
+					}
+					id = plan[next++];
+				}
+			}
+
+			lock.unlock();
+			u8 *data = cart.dimm.ptr(id * SEGMENT_SIZE);
+			if (!pending.empty())
+			{
+				pending[id].reset(new (std::nothrow) u8[SEGMENT_SIZE]);
+				data = pending[id].get();
+			}
+			bool ok = false;
+			try
+			{
+				constexpr u32 sectors = SEGMENT_SIZE / 2048;
+				ok = data && cart.gdrom->stageSectors(cart.file_start + 150 + id * sectors, sectors, data);
+				if (ok)
+					cart.decodeSegment(data);
+			}
+			catch (const FlycastException&)
+			{
+				ok = false; // Retry through the ordinary disc error path on demand.
+			}
+			lock.lock();
+			if (ok && status[id] == Empty && demand != id)
+			{
+				++unused;
+				status[id] = Ahead;
+			}
+			else
+				status[id] = ok ? Ready : Failed;
+			if (demand == id)
+			{
+				demand = None;
+				changed.notify_all();
+			}
+		}
+	}
+
+	// A restored machine has skipped the remaining boot sequence. Finish
+	// the current read, then leave the worker available for normal demand
+	// and bounded streaming instead of competing with the live renderer.
+	void finishBoot()
+	{
+		std::lock_guard<std::mutex> lock(mutex);
+		for (; next < plan.size(); ++next)
+		{
+			auto& state = status[plan[next]];
+			if (state == Planned)
+				state = Empty;
+		}
+	}
+
+	bool consume(u32 id, u8 *data)
+	{
+		std::unique_lock<std::mutex> lock(mutex);
+		blocks.recordFirstRead(id);
+		// The startup plan already covers the known runs. Only extend an
+		// unplanned stream, so early seeks cannot exhaust all read-ahead.
+		const bool extend = status[id] == Empty || status[id] == Ahead;
+		if (extend)
+		{
+			const u32 distance = previous != None && previous + 1 == id ? 32 : 4;
+			ahead = id + 1;
+			end = std::min<u32>(status.size(), ahead + distance);
+		}
+		previous = id;
+		if (status[id] == Planned || status[id] == Empty)
+		{
+			demand = id;
+			changed.notify_one();
+			changed.wait(lock, [this] { return demand == None; });
+		}
+		else if (extend && ahead < end)
+			changed.notify_one();
+		if (status[id] == Ahead)
+		{
+			--unused;
+			status[id] = Ready;
+		}
+		if (status[id] != Ready)
+			return false;
+		if (!pending.empty())
+		{
+			memcpy(data, pending[id].get(), SEGMENT_SIZE);
+			pending[id].reset();
+		}
+		return true;
+	}
+
+	// Android may terminate a suspended activity without unloading the disc.
+	GDCartridge& cart;
+	explicit Staging(GDCartridge& cart) : cart(cart) { EventManager::listen(Event::Pause, onPause, this); }
+	~Staging()
+	{
+		EventManager::unlisten(Event::Pause, onPause, this);
+		{
+			std::lock_guard<std::mutex> lock(mutex);
+			stop = true;
+			changed.notify_one();
+		}
+		if (worker.joinable())
+			worker.join();
+		blocks.save();
+	}
+	static void onPause(Event, void *arg)
+	{
+		auto self = static_cast<Staging *>(arg);
+		std::lock_guard<std::mutex> lock(self->mutex);
+		self->blocks.save();
+		self->trimUnused();
+	}
+
+	// The emulator is paused and the worker owns at most one unfinished
+	// read. Only Ready segments in an immutable DIMM that the guest has
+	// never requested can be discarded without replaying disc effects.
+	void trimUnused()
+	{
+		if (!pending.empty() || !cart.dimm || cart.loadedSegments.size() != status.size())
+			return;
+		const long page = sysconf(_SC_PAGESIZE);
+		if (page <= 0 || (page & (page - 1)) != 0)
+			return;
+		auto unusedSegment = [&](size_t i) {
+			return status[i] == Ready && !cart.loadedSegments[i];
+		};
+		size_t released = 0;
+		for (size_t i = 0; i < status.size();)
+		{
+			if (!unusedSegment(i))
+			{
+				++i;
+				continue;
+			}
+			const size_t first = i++;
+			const size_t stop = first + cart.dimm.contiguous(first * SEGMENT_SIZE) / SEGMENT_SIZE;
+			while (i < stop && unusedSegment(i))
+				++i;
+			const uintptr_t base = reinterpret_cast<uintptr_t>(cart.dimm.ptr(first * SEGMENT_SIZE));
+			const uintptr_t begin = (base + page - 1) & ~(uintptr_t(page) - 1);
+			const uintptr_t end = (base + (i - first) * SEGMENT_SIZE) & ~(uintptr_t(page) - 1);
+			if (end > begin && madvise(reinterpret_cast<void *>(begin), end - begin, MADV_DONTNEED) == 0)
+			{
+				std::fill(status.begin() + first, status.begin() + i, Empty);
+				released += end - begin;
+			}
+		}
+		if (released)
+			INFO_LOG(NAOMI, "Released %zu KiB of unused cartridge prefetch", released / 1024);
+	}
+};
+
+void GDCartridge::warmSegments()
+{
+	if (staging || !gdrom || !gdrom->canStageSectors() || settings.content.fileName.empty()
+			|| settings.network.online || config::GGPOEnable || loadedSegments.empty())
+		return;
+	staging = std::make_unique<Staging>(*this);
+	auto& work = *staging;
+	work.status.resize(loadedSegments.size());
+	if (writableDimm())
+		work.pending.resize(loadedSegments.size());
+	for (u32 i = 0; i < loadedSegments.size(); ++i)
+		if (loadedSegments[i])
+			work.status[i] = Staging::Ready;
+	const auto key = std::hash<std::string>{}(settings.content.fileName);
+	work.blocks.schedule(hostfs::getShaderCachePath("segments-v1-" + std::to_string(key) + ".bin"),
+			SEGMENT_SIZE, loadedSegments.size(), 16_MB / SEGMENT_SIZE, [&work](u32 segment) {
+		if (work.status[segment] != Staging::Empty)
+			return false;
+		work.status[segment] = Staging::Planned;
+		work.plan.push_back(segment);
+		return true;
+	});
+	try
+	{
+		work.worker = std::thread(&Staging::run, &work, std::ref(*this));
+	}
+	catch (const std::system_error&)
+	{
+		staging.reset();
+		return;
+	}
+	NOTICE_LOG(NAOMI, "Queued %zu cartridge segments", work.plan.size());
+}
+#if defined(__ARM_NEON)
+#include <array>
+#include <arm_neon.h>
+#include "des_neon.h"
+#endif
+#endif
+
+void GDCartridge::decodeSegment(u8 *data)
+{
+	auto p = reinterpret_cast<u64 *>(data);
+#if defined(FLYCAST_MALI_G52) && defined(__ARM_NEON)
+	static_assert(SEGMENT_SIZE % (128 * sizeof(u64)) == 0);
+	des_neon::decode(p, des_subkeys, SEGMENT_SIZE / sizeof(u64));
+#else
+	for (u32 i = 0; i < SEGMENT_SIZE / 8; ++i)
+		p[i] = des_encrypt_decrypt<true>(p[i], des_subkeys);
+#endif
+}
+
 void GDCartridge::device_start(LoadProgress *progress, std::vector<u8> *digest)
 {
-	if (dimm_data != NULL)
-	{
-		free(dimm_data);
-		dimm_data = NULL;
-	}
+#ifdef FLYCAST_MALI_G52
+	staging.reset(); // Join before freeing the DIMM or changing the key.
+#endif
+	dimm.reset();
 	dimm_data_size = 0;
 	loadedSegments.clear();
 
@@ -594,41 +852,51 @@ void GDCartridge::device_start(LoadProgress *progress, std::vector<u8> *digest)
 			u32 file_rounded_size = (file_size + 2047) & ~2048;
 			for (dimm_data_size = 4096; dimm_data_size < file_rounded_size; dimm_data_size <<= 1)
 				;
-			dimm_data = (u8 *)malloc(dimm_data_size);
-			if (dimm_data == nullptr)
+			if (!dimm.allocate(dimm_data_size))
 				throw NaomiCartException(i18n::Ts("Memory allocation failed"));
-			if (dimm_data_size != file_rounded_size)
-				memset(dimm_data + file_rounded_size, 0, dimm_data_size - file_rounded_size);
 
 			loadedSegments.resize(dimm_data_size / SEGMENT_SIZE);
 			std::fill(loadedSegments.begin() + (file_rounded_size + SEGMENT_SIZE - 1) / SEGMENT_SIZE,
 					loadedSegments.end(), true);
 
 			des_generate_subkeys(rev64(key), des_subkeys);
+#ifdef FLYCAST_MALI_G52
+			// All GD cartridges have their file range and decryption key now.
+			// Prepare the DIMM in place. Guest DMA remains demand-driven.
+			warmSegments();
+#endif
 		}
 
-		if (!dimm_data)
+		if (!dimm)
 			throw NaomiCartException(i18n::Ts("Naomi GDROM: Could not find the file to decrypt."));
 	}
 }
 
 void GDCartridge::loadSegments(u32 offset, u32 size)
 {
+	if (!size)
+		return;
 	const u32 lastSegment = (offset + size - 1) / SEGMENT_SIZE;
 	for (u32 segment = offset / SEGMENT_SIZE; segment <= lastSegment; segment++)
 	{
 		if (loadedSegments[segment])
 			continue;
 		DEBUG_LOG(NAOMI, "Loading segment %d", segment);
-		// load data
-		read_gdrom(gdrom.get(), file_start + (segment * SEGMENT_SIZE) / 2048,
-				dimm_data + segment * SEGMENT_SIZE,
-				SEGMENT_SIZE / 2048,
-				nullptr);
-		// decrypt loaded data
-		u64 *pData = (u64 *)(dimm_data + segment * SEGMENT_SIZE);
-		for (u32 i = 0; i < SEGMENT_SIZE; i += 8, pData++)
-			*pData = des_encrypt_decrypt<true>(*pData, des_subkeys);
+		u8 *data = dimm.ptr(segment * SEGMENT_SIZE);
+#ifdef FLYCAST_MALI_G52
+		if (staging)
+		{
+			if (staging->consume(segment, data))
+			{
+				Disc::commitStagedRead();
+				loadedSegments[segment] = true;
+				continue;
+			}
+			staging.reset(); // Return exclusive disc access to this thread.
+		}
+#endif
+		read_gdrom(gdrom.get(), file_start + segment * (SEGMENT_SIZE / 2048), data, SEGMENT_SIZE / 2048);
+		decodeSegment(data);
 		loadedSegments[segment] = true;
 	}
 }
@@ -639,20 +907,20 @@ void GDCartridge::device_reset()
 }
 void *GDCartridge::GetDmaPtr(u32 &size)
 {
-	if (dimm_data == NULL)
+	if (!dimm)
 	{
 		size = 0;
 		return NULL;
 	}
 	dimm_cur_address = DmaOffset & (dimm_data_size-1);
-	size = std::min(size, dimm_data_size - dimm_cur_address);
+	size = std::min(size, dimm.contiguous(dimm_cur_address));
 	loadSegments(dimm_cur_address, size);
-	return dimm_data + dimm_cur_address;
+	return dimm.ptr(dimm_cur_address);
 }
 
 bool GDCartridge::Read(u32 offset, u32 size, void *dst)
 {
-	if (dimm_data == NULL)
+	if (!dimm)
 	{
 		*(u32 *)dst = 0;
 		return true;
@@ -660,7 +928,7 @@ bool GDCartridge::Read(u32 offset, u32 size, void *dst)
 	u32 addr = offset & (dimm_data_size - 1);
 	size = std::min(size, dimm_data_size - addr);
 	loadSegments(addr, size);
-	memcpy(dst, &dimm_data[addr], size);
+	dimm.read(addr, dst, size);
 	return true;
 }
 
@@ -673,7 +941,9 @@ GDCartridge::GDCartridge(u32 size) : NaomiCartridge(size)
 
 GDCartridge::~GDCartridge()
 {
-	free(dimm_data);
+#ifdef FLYCAST_MALI_G52
+	staging.reset(); // Join before freeing the DIMM or changing the key.
+#endif
 	sh4_sched_unregister(schedId);
 }
 
@@ -851,6 +1121,18 @@ void GDCartridge::Serialize(Serializer &ser) const
 void GDCartridge::Deserialize(Deserializer &deser)
 {
 	NaomiCartridge::Deserialize(deser);
+#ifdef __ANDROID__
+	if (!deser.rollback() && gdrom && settings.platform.isNaomi2())
+	{
+#ifdef FLYCAST_MALI_G52
+		warmSegments();
+		if (staging)
+			staging->finishBoot();
+		else
+#endif
+			gdrom->warmCartridge();
+	}
+#endif
 	if (deser.version() >= Deserializer::V53)
 	{
 		deser >> dimm_command;

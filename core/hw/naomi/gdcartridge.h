@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
  * gdcartridge.h
  *
@@ -11,6 +12,7 @@
  */
 #pragma once
 #include "naomi_cart.h"
+#include "dimm_memory.h"
 #include "imgread/common.h"
 
 class GDCartridge: public NaomiCartridge
@@ -34,6 +36,9 @@ public:
 	void Deserialize(Deserializer &deser) override;
 
 protected:
+#ifdef FLYCAST_MALI_G52
+	virtual bool writableDimm() const { return false; }
+#endif
 	virtual void process();
 	virtual int schedCallback();
 	void returnToNaomi(bool failed, u16 offsetl, u32 parameter);
@@ -61,7 +66,7 @@ protected:
 		dimm_parameterh = 0;
 	}
 
-	u8 *dimm_data = nullptr;
+	DimmMemory dimm;
 	u32 dimm_data_size = 0;
 	u16 dimm_command;
 	u16 dimm_offsetl;
@@ -76,6 +81,12 @@ private:
 
 	u32 dimm_cur_address = 0;
 
+#ifdef FLYCAST_MALI_G52
+	struct Staging;
+	std::unique_ptr<Staging> staging;
+	void warmSegments();
+#endif
+	void decodeSegment(u8 *data);
 	std::vector<bool> loadedSegments;
 	static constexpr u32 SEGMENT_SIZE = 16_KB;
 	std::unique_ptr<Disc> gdrom;

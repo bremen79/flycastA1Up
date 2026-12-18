@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
 	Copyright 2023 flyinghead
 
@@ -55,12 +56,36 @@ bool NetDimm::Write(u32 offset, u32 size, u32 data)
 //	u8 b0 = data;
 //	u8 b1 = data >> 8;
 //	INFO_LOG(NAOMI, "Write<%d>%x: %x %c %c", size, offset, data, b0 == 0 ? ' ' : b0, b1 == 0 ? ' ' : b1);
-	if (dimm_data != nullptr)
+	if (dimm)
 	{
 		u32 addr = offset & (dimm_data_size - 1);
-		memcpy(&dimm_data[addr], &data, std::min(size, dimm_data_size - addr));
+		const u8 *src = reinterpret_cast<const u8 *>(&data);
+		dimm.visit(addr, std::min({size, u32(sizeof(data)), dimm_data_size - addr}), [&](u8 *p, u32 n) {
+			memcpy(p, src, n);
+			src += n;
+		});
 	}
 	return true;
+}
+
+// Keep a single socket operation even if the buffer spans several banks.
+// Deferred requests store guest offsets, never host pointers into a bank.
+int NetDimm::transfer(sock_t fd, u32 offset, u32 len, bool sending)
+{
+	len = std::min(len, dimm_data_size - offset);
+#ifdef FLYCAST_MALI_G52
+	if (len > dimm.contiguous(offset))
+	{
+		std::vector<iovec> parts;
+		dimm.visit(offset, len, [&](u8 *p, u32 n) { parts.push_back({p, n}); });
+		msghdr msg{};
+		msg.msg_iov = parts.data();
+		msg.msg_iovlen = parts.size();
+		return sending ? sendmsg(fd, &msg, 0) : recvmsg(fd, &msg, 0);
+	}
+#endif
+	char *p = reinterpret_cast<char *>(dimm.ptr(offset));
+	return sending ? send(fd, p, len, 0) : recv(fd, p, len, 0);
 }
 
 int NetDimm::schedCallback()
@@ -124,7 +149,7 @@ int NetDimm::schedCallback()
 			{
 				if (rc > 0)
 				{
-					rc = recv(socket.fd, (char *)socket.recvData, socket.recvLen, 0);
+					rc = transfer(socket.fd, socket.recvOffset, socket.recvLen, false);
 					if (rc == -1)
 					{
 						int error = get_last_error();
@@ -137,7 +162,7 @@ int NetDimm::schedCallback()
 #ifdef HTTP_TRACE
 					else if (rc > 0)
 					{
-						fwrite(socket.recvData, 1, rc, stdout);
+						dimm.visit(socket.recvOffset, rc, [](u8 *p, u32 n) { fwrite(p, 1, n, stdout); });
 						fflush(stdout);
 					}
 #endif
@@ -163,7 +188,7 @@ int NetDimm::schedCallback()
 			{
 				if (rc > 0)
 				{
-					rc = send(socket.fd, (const char *)socket.sendData, socket.sendLen, 0);
+					rc = transfer(socket.fd, socket.sendOffset, socket.sendLen, true);
 					if (rc == -1)
 					{
 						int error = get_last_error();
@@ -176,7 +201,7 @@ int NetDimm::schedCallback()
 #ifdef HTTP_TRACE
 					else if (rc > 0)
 					{
-						fwrite(socket.sendData, 1, rc, stdout);
+						dimm.visit(socket.sendOffset, rc, [](u8 *p, u32 n) { fwrite(p, 1, n, stdout); });
 						fflush(stdout);
 					}
 #endif
@@ -365,7 +390,8 @@ void NetDimm::systemCmd(int cmd)
 
 void NetDimm::netCmd(int cmd)
 {
-	u32 *buffer = (u32 *)&dimm_data[dimmBufferOffset + 0x800000 + 0x1000 * (dimm_command & 0xff)];
+	// Command pages are 4 KiB aligned, so each fits entirely in one bank.
+	u32 *buffer = reinterpret_cast<u32 *>(dimm.ptr(dimmBufferOffset + 0x800000 + 0x1000 * (dimm_command & 0xff)));
 	cmd = buffer[0];
 	switch (cmd)
 	{
@@ -402,12 +428,13 @@ void NetDimm::netCmd(int cmd)
 	case 4: // connect
 		{
 			const int sockidx = buffer[1];
-			const sockaddr_in *addr = (const sockaddr_in *)&dimm_data[buffer[2]];
+			sockaddr_in addr{};
+			dimm.read(buffer[2], &addr, sizeof(addr));
 			sock_t sockfd = getSocket(sockidx);
 			int rc;
 			if (sockfd == INVALID_SOCKET)
 			{
-				WARN_LOG(NAOMI, "connect(%d, %x) invalid socket", sockidx, htonl(addr->sin_addr.s_addr));
+				WARN_LOG(NAOMI, "connect(%d, %x) invalid socket", sockidx, htonl(addr.sin_addr.s_addr));
 				rc = -1;
 			}
 			else
@@ -415,8 +442,8 @@ void NetDimm::netCmd(int cmd)
 				//socklen_t len = (socklen_t)buffer[3];
 				sockaddr_in a {};
 				a.sin_family = AF_INET;	// for some reason the family is in network order too. Just ignore it.
-				a.sin_port = addr->sin_port;
-				a.sin_addr.s_addr = addr->sin_addr.s_addr;
+				a.sin_port = addr.sin_port;
+				a.sin_addr.s_addr = addr.sin_addr.s_addr;
 				rc = connect(sockfd, (sockaddr *)&a, sizeof(a));
 				if (rc == -1)
 				{
@@ -446,7 +473,8 @@ void NetDimm::netCmd(int cmd)
 		}
 	case 5: // getIpByDns
 		{
-			char *name = (char *)&dimm_data[buffer[1]];
+			char name[256]{};
+			dimm.read(buffer[1], name, sizeof(name) - 1);
 			INFO_LOG(NAOMI, "getIpByDns %s", name);
 			//dnsInProgress = true;
 			//sh4_sched_request(schedId, POLL_CYCLES * 10);
@@ -483,8 +511,7 @@ void NetDimm::netCmd(int cmd)
 			{
 				u32 len = buffer[3];
 				u32 offset = buffer[2] & (dimm_data_size - 1);
-				u8 *data = &dimm_data[offset];
-				rc = recv(sockfd, (char *)data, len, 0);
+				rc = transfer(sockfd, offset, len, false);
 				if (rc == -1)
 				{
 					int error = get_last_error();
@@ -492,7 +519,7 @@ void NetDimm::netCmd(int cmd)
 					{
 						sockets[sockidx - 1].receiving = true;
 						sockets[sockidx - 1].recvTime = sh4_sched_now64();
-						sockets[sockidx - 1].recvData = data;
+						sockets[sockidx - 1].recvOffset = offset;
 						sockets[sockidx - 1].recvLen = len;
 						sh4_sched_request(schedId, POLL_CYCLES);
 						INFO_LOG(NAOMI, "recv(%d, %d) delayed", sockidx, len);
@@ -506,7 +533,7 @@ void NetDimm::netCmd(int cmd)
 #ifdef HTTP_TRACE
 				else if (rc > 0)
 				{
-					fwrite(data, 1, rc, stdout);
+					dimm.visit(offset, rc, [](u8 *p, u32 n) { fwrite(p, 1, n, stdout); });
 					fflush(stdout);
 				}
 #endif
@@ -529,8 +556,7 @@ void NetDimm::netCmd(int cmd)
 			{
 				u32 len = buffer[3];
 				u32 offset = buffer[2] & (dimm_data_size - 1);
-				u8 *data = &dimm_data[offset];
-				rc = send(sockfd, (const char *)data, len, 0);
+				rc = transfer(sockfd, offset, len, true);
 				if (rc == -1)
 				{
 					int error = get_last_error();
@@ -538,7 +564,7 @@ void NetDimm::netCmd(int cmd)
 					{
 						sockets[sockidx - 1].sending = true;
 						sockets[sockidx - 1].sendTime = sh4_sched_now64();
-						sockets[sockidx - 1].sendData = data;
+						sockets[sockidx - 1].sendOffset = offset;
 						sockets[sockidx - 1].sendLen = len;
 						sh4_sched_request(schedId, POLL_CYCLES);
 						INFO_LOG(NAOMI, "send(%d, %d) delayed", sockidx, len);
@@ -551,7 +577,8 @@ void NetDimm::netCmd(int cmd)
 				}
 				INFO_LOG(NAOMI, "send(%d, %d) -> %d", sockidx, len, rc);
 #ifdef HTTP_TRACE
-				fwrite(data, 1, len, stdout);
+				if (rc > 0)
+					dimm.visit(offset, rc, [](u8 *p, u32 n) { fwrite(p, 1, n, stdout); });
 				fflush(stdout);
 #endif
 			}
@@ -600,8 +627,8 @@ void NetDimm::netCmd(int cmd)
 			{
 				if (fdsOffset == 0)
 					return;
-				fd_set fds;
-				memcpy(&fds, &dimm_data[fdsOffset & (dimm_data_size - 1)], std::min<size_t>(sizeof(fds), 32));
+				fd_set fds{};
+				dimm.read(fdsOffset, &fds, std::min<size_t>(sizeof(fds), 32));
 				const int count = buffer[1];
 				for (int i = 0; i < count; i++)
 				{
@@ -621,8 +648,10 @@ void NetDimm::netCmd(int cmd)
 
 			if (timeoutAddr != 0)
 			{
-				timeout.tv_sec = *(u32 *)&dimm_data[timeoutAddr & (dimm_data_size - 1)];
-				timeout.tv_usec = *(u32 *)&dimm_data[(timeoutAddr + 4) & (dimm_data_size - 1)];
+				u32 values[2];
+				dimm.read(timeoutAddr, values, sizeof(values));
+				timeout.tv_sec = values[0];
+				timeout.tv_usec = values[1];
 			}
 			int rc = select(nfds + 1, &read, &write, &except, timeoutAddr == 0 ? nullptr : &timeout);
 			INFO_LOG(NAOMI, "select(%d, %x, %x, %x, %x) -> %d", nfds, readFds, writeFds, exceptFds, timeoutAddr, rc);

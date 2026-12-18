@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
 **	naomi.h
 */
@@ -10,6 +11,7 @@ void naomi_reg_Reset(bool hard);
 void naomi_Serialize(Serializer& ser);
 void naomi_Deserialize(Deserializer& deser);
 
+bool copyNaomiPio(u8 *out, u32 size);
 u32  ReadMem_naomi(u32 Addr, u32 size);
 void WriteMem_naomi(u32 Addr, u32 data, u32 size);
 
