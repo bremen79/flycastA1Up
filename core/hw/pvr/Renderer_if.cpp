@@ -36,6 +36,11 @@ Renderer* renderer;
 
 static cResetEvent renderEnd;
 u32 fb_w_cur = 1;
+#ifdef FLYCAST_MALI_G52
+// Only the emulation thread tracks scanout. A game can program the next
+// write address before selecting the previous render for display.
+static u32 pendingScanout = 1; // framebuffer addresses are word aligned
+#endif
 static cResetEvent vramRollback;
 
 // direct framebuffer write detection
@@ -273,8 +278,10 @@ private:
 
 		if (!renderToScreen && !slotReleased)
 			renderEnd.Set();
+#ifndef FLYCAST_MALI_G52
 		else if (renderToScreen && config::DelayFrameSwapping && fb_w_cur == FB_R_SOF1)
 			present();
+#endif
 
 		//clear up & free data ..
 		FinishRender(taContext, slotReleased);
@@ -545,6 +552,9 @@ void rend_reset()
 	pend_rend = false;
 	FrameCount = 1;
 	fb_w_cur = 1;
+#ifdef FLYCAST_MALI_G52
+	pendingScanout = 1;
+#endif
 	pvrQueue.reset();
 	rendererEnabled = true;
 	fbAddrHistory[0] = 1;
@@ -637,12 +647,22 @@ void rend_start_render()
 			ctx->rend.swapInterval = 1;
 	}
 
-	const bool presentNow = !config::DelayFrameSwapping && !ctx->rend.isRTT && !config::EmulateFramebuffer;
+	const bool screen = !ctx->rend.isRTT && !config::EmulateFramebuffer;
+#ifdef FLYCAST_MALI_G52
+	// Snapshot before publishing the context. Register writes and Render
+	// messages then remain ordered even if the renderer falls behind.
+	const u32 target = ctx->rend.fb_W_SOF1;
+	const bool presentNow = screen && (!config::DelayFrameSwapping || target == FB_R_SOF1);
+#else
+	const bool presentNow = screen && !config::DelayFrameSwapping;
+#endif
 	if (concurrent)
 		elan::submitScreen(ctx);
 	if (QueueRender(ctx))
 	{
 #ifdef FLYCAST_MALI_G52
+		if (screen)
+			pendingScanout = presentNow ? 1 : target;
 		// Cancellation can leave a completion signalled. Once the previous
 		// slot has retired, arm a fresh wait before publishing this draw.
 		// A guest writing text after RENDER_DONE must see the VRAM copy.
@@ -694,6 +714,9 @@ void rend_vblank()
 	{
 		if (rend_is_enabled())
 		{
+#ifdef FLYCAST_MALI_G52
+			pendingScanout = 1;
+#endif
 			FramebufferInfo fbInfo;
 			fbInfo.update();
 			pvrQueue.enqueue(PvrMessageQueue::RenderFramebuffer, fbInfo);
@@ -743,6 +766,17 @@ void rend_set_fb_write_addr(u32 fb_w_sof1)
 
 void rend_swap_frame(u32 fb_r_sof)
 {
+#ifdef FLYCAST_MALI_G52
+	if (config::DelayFrameSwapping)
+	{
+		if (fb_r_sof == pendingScanout && rend_is_enabled())
+		{
+			pendingScanout = 1;
+			pvrQueue.enqueue(PvrMessageQueue::Present);
+		}
+		return;
+	}
+#endif
 	if (!config::EmulateFramebuffer && fb_r_sof == fb_w_cur && rend_is_enabled())
 		pvrQueue.enqueue(PvrMessageQueue::Present);
 }
@@ -782,6 +816,9 @@ void rend_serialize(Serializer& ser)
 void rend_deserialize(Deserializer& deser)
 {
 	deser >> fb_w_cur;
+#ifdef FLYCAST_MALI_G52
+	pendingScanout = 1;
+#endif
 	if (deser.version() >= Deserializer::V20)
 	{
 		deser >> render_called;

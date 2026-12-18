@@ -479,6 +479,7 @@ class FrameCounter
 
 public:
 	void reset() { start = {}; }
+	void posted() { ++frames; }
 	bool draw(Mali7Batch& batch, u32 program)
 	{
 		if (!config::ShowFPS) {
@@ -491,7 +492,6 @@ public:
 			frames = 0;
 			update(10000);
 		} else {
-			++frames;
 			const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(now - start).count();
 			if (elapsed >= 1000000) {
 				update((frames * 10000000ull + elapsed / 2) / elapsed);
@@ -513,6 +513,32 @@ class Direct final : public Renderer
 	DisplayBuffer readback;
 	DisplayBuffer *lastScreen = nullptr;
 	unsigned lastScale = 1;
+
+	// Display keeps the dequeued Android buffer until show(). Keep its
+	// completion fence with it across RTT passes and guest register writes.
+	DisplayBuffer *pendingScreen = nullptr;
+	unsigned pendingSlot = 0;
+	unsigned pendingScale = 1;
+	int pendingFence = -1;
+
+	void releasePendingScreen()
+	{
+		if (pendingFence >= 0)
+			close(pendingFence);
+		pendingFence = -1;
+		pendingScreen = nullptr;
+	}
+
+	void discardScreen()
+	{
+		if (!pendingScreen)
+			return;
+		// A superseded frame never goes through BufferQueue, so Android
+		// cannot provide a release fence before we reuse this buffer.
+		releasePendingScreen();
+		if (!mali7_wait(&jm, pendingSlot))
+			throw RendererException("Native scanout retirement failed");
+	}
 
 	bool filter(unsigned slot, DisplayBuffer *screen, u32 source, int& fence)
 	{
@@ -920,6 +946,7 @@ public:
 
 	void Term() override
 	{
+		releasePendingScreen();
 		lastScreen = nullptr;
 		preview.clear();
 		textures.Clear();
@@ -942,6 +969,8 @@ public:
 	{
 		fps.reset();
 		if (output.running()) {
+			// The menu path drains both slots before returning buffers.
+			releasePendingScreen();
 			output.stop();
 			capturePreview();
 			lastScreen = nullptr;
@@ -977,6 +1006,7 @@ public:
 		Mali7Batch batch;
 		const u32 program = uintptr_t(jm.code);
 		const bool crt = config::CRT;
+		discardScreen();
 		auto *screen = output.acquire(crt ? 2 : 1);
 		int fence = -1;
 		// Framebuffer scanout already samples color. Use the idle geometry
@@ -992,6 +1022,7 @@ public:
 						&& mali7_wait(&jm, slot))
 				|| !output.show(screen, fence))
 			throw RendererException("Framebuffer scanout failed");
+		fps.posted();
 		lastScale = crt ? 2 : 1;
 		lastScreen = screen;
 		if (sequence == 1)
@@ -1048,6 +1079,24 @@ public:
 		}
 		scale = FPU_SHAD_SCALE.scale_factor;
 		alphaRef = PT_ALPHA_REF & 255;
+	}
+
+	bool Present() override
+	{
+		if (pendingScreen)
+		{
+			// show consumes the fence even on failure.
+			auto *screen = pendingScreen;
+			pendingScreen = nullptr;
+			int fence = pendingFence;
+			pendingFence = -1;
+			if (!output.show(screen, fence))
+				throw RendererException("Native scanout failed");
+			fps.posted();
+			lastScale = pendingScale;
+			lastScreen = screen;
+		}
+		return true;
 	}
 
 	bool Render() override
@@ -1239,6 +1288,8 @@ public:
 		auto queuedAt = micros(), t4=threadUs();
 #endif
 		const bool crt = !offscreen && config::CRT;
+		if (!offscreen)
+			discardScreen();
 		auto *screen = offscreen ? nullptr : output.acquire(crt ? 2 : 1);
 		CHECK(offscreen || screen);
 		if (!offscreen)
@@ -1265,9 +1316,12 @@ public:
 				CHECK(mali7_present(&jm, slot, MALI7_TILER_JOB, MALI7_FRAGMENT_JOB, screen->address));
 				CHECK(mali7_wait(&jm, slot));
 			}
-			CHECK(output.show(screen, fence));
-			lastScale = crt ? 2 : 1;
-			lastScreen = screen;
+			pendingScreen = screen;
+			pendingSlot = slot;
+			pendingScale = crt ? 2 : 1;
+			pendingFence = fence;
+			if (!config::DelayFrameSwapping)
+				Present();
 		}
 		if (offscreen && !sampleTarget) {
 			CHECK(mali7_wait(&jm, slot));
