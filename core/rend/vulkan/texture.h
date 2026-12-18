@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
  *  Created on: Oct 3, 2019
 
@@ -36,12 +37,20 @@ void setImageLayout(vk::CommandBuffer const& commandBuffer, vk::Image image, vk:
 class Texture final : public BaseTextureCacheData
 {
 public:
+	bool zeroFogTable = false;
+
+	void checkFogBytes(const u8 (&table)[256])
+	{
+		zeroFogTable = std::all_of(table, table + 256, [](u8 x) { return x == 0; });
+	}
+
 	Texture(TSP tsp = {}, TCW tcw = {}, int area = 0) : BaseTextureCacheData(tsp, tcw, area) {
 		this->physicalDevice = VulkanContext::Instance()->GetPhysicalDevice();
 		this->device = VulkanContext::Instance()->GetDevice();
 	}
 	Texture(Texture&& other) : BaseTextureCacheData(std::move(other)) {
 		std::swap(format, other.format);
+		std::swap(zeroFogTable, other.zeroFogTable);
 		std::swap(extent, other.extent);
 		std::swap(mipmapLevels, other.mipmapLevels);
 		std::swap(needsStaging, other.needsStaging);

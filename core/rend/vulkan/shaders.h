@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
  *  Created on: Oct 3, 2019
 
@@ -24,14 +25,17 @@
 #include <glm/glm.hpp>
 #include <map>
 
+constexpr u32 N2BatchSize = 32;
+
 struct VertexShaderParams
 {
 	bool gouraud;
 	bool naomi2;
 	bool divPosZ;
 	bool texture;
+	bool grouped = false;
 
-	u32 hash() { return (u32)gouraud | ((u32)naomi2 << 1) | ((u32)divPosZ << 2) | ((u32)texture << 3); }
+	u32 hash() { return (u32)gouraud | ((u32)naomi2 << 1) | ((u32)divPosZ << 2) | ((u32)texture << 3) | ((u32)grouped << 4); }
 };
 
 // alpha test, clip test, use alpha, texture, ignore alpha, shader instr, offset, fog, gouraud, bump, clamp, trilinear

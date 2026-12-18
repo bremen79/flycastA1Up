@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
  *  Created on: Oct 3, 2019
 
@@ -23,7 +24,7 @@
 #include "rend/shader_util.h"
 #include "hw/pvr/pvr_regs.h"
 
-enum class ModVolMode { Xor, Or, Inclusion, Exclusion, Final };
+enum class ModVolMode { Xor, Or, Inclusion, Exclusion, Final, Tag, TaggedFinal };
 
 static const vk::CompareOp depthOps[] =
 {

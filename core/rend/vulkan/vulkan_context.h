@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
     Created on: Nov 29, 2019
 
@@ -162,7 +163,9 @@ public:
 	u32 GetVendorID() const { return vendorID; }
 	vk::CommandBuffer PrepareOverlay(bool vmu, bool crosshair);
 	void DrawOverlay(float scaling, bool vmu, bool crosshair);
-	void SubmitCommandBuffers(const std::vector<vk::CommandBuffer> &buffers, vk::Fence fence) {
+	void waitDisplaySubmit() const;
+    void SubmitCommandBuffers(const std::vector<vk::CommandBuffer> &buffers, vk::Fence fence) {
+        waitDisplaySubmit();
 		graphicsQueue.submit(
 				vk::SubmitInfo(nullptr, nullptr, buffers), fence);
 	}
@@ -249,6 +252,10 @@ private:
 
 	vk::Queue graphicsQueue;
 	vk::Queue presentQueue;
+#ifdef __ANDROID__
+	struct Presenter;
+	std::unique_ptr<Presenter> presenter;
+#endif
 
 	vk::UniqueDescriptorPool descriptorPool;
 	vk::UniqueRenderPass renderPass;

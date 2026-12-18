@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
  *  Created on: Oct 3, 2019
 
@@ -25,14 +26,18 @@
 #include "utils.h"
 #include "vulkan_context.h"
 #include "desc_set.h"
+#include <map>
 #include <array>
+#include "cabinet.h"
 #include <unordered_map>
 
 class DescriptorSets
 {
 public:
-	void init(SamplerManager* samplerManager, vk::PipelineLayout pipelineLayout, vk::DescriptorSetLayout perFrameLayout, vk::DescriptorSetLayout perPolyLayout)
+	void init(SamplerManager* samplerManager, vk::PipelineLayout pipelineLayout, vk::DescriptorSetLayout perFrameLayout,
+			vk::DescriptorSetLayout perPolyLayout, bool dynamicUniforms)
 	{
+		this->dynamicUniforms = dynamicUniforms;
 		this->samplerManager = samplerManager;
 		this->pipelineLayout = pipelineLayout;
 		perFrameAlloc.setLayout(perFrameLayout);
@@ -43,6 +48,9 @@ public:
 	{
 		perFrameDescSet = perFrameAlloc.alloc();
 		perPolyDescSets.clear();
+		textureSets.clear();
+		modelSets[0].clear();
+		modelSets[1].clear();
 
 		std::vector<vk::DescriptorBufferInfo> bufferInfos;
 		bufferInfos.emplace_back(buffer, vertexUniformOffset, sizeof(VertexShaderUniforms));
@@ -76,22 +84,76 @@ public:
 		getContext()->GetDevice().updateDescriptorSets(writeDescriptorSets, nullptr);
 	}
 
-	void bindPerPolyDescriptorSets(vk::CommandBuffer cmdBuffer, const PolyParam& poly, int polyNumber, vk::Buffer buffer,
-			vk::DeviceSize uniformOffset, vk::DeviceSize lightOffset, bool punchThrough)
+	template<class Commands>
+	void bindPerPolyDescriptorSets(Commands cmdBuffer, const PolyParam& poly, int polyNumber, vk::Buffer buffer,
+			vk::DeviceSize uniformOffset, vk::DeviceSize lightOffset, bool punchThrough, bool grouped = false)
 	{
 		vk::DescriptorSet perPolyDescSet;
-		auto it = perPolyDescSets.find(&poly);
+		if (dynamicUniforms && poly.isNaomi2())
+		{
+			const auto alignment = getContext()->GetUniformBufferAlignment();
+			const size_t stride = sizeof(N2VertexShaderUniforms) + align(sizeof(N2VertexShaderUniforms), alignment);
+			const size_t lightStride = sizeof(N2LightModel) + align(sizeof(N2LightModel), alignment);
+			const auto view = poly.texture ? static_cast<Texture *>(poly.texture)->GetReadOnlyImageView() : vk::ImageView{};
+			const auto sampler = poly.texture ? samplerManager->GetSampler(poly, punchThrough) : vk::Sampler{};
+			auto& set = modelSets[grouped][{view, sampler}];
+			if (!set)
+			{
+				set = perPolyAlloc.alloc();
+				const auto type = vk::DescriptorType::eUniformBufferDynamic;
+				const vk::DescriptorBufferInfo matrices(buffer, 0, grouped ? N2BatchSize * stride : sizeof(N2VertexShaderUniforms));
+				const vk::DescriptorBufferInfo lights(buffer, 0, sizeof(N2LightModel));
+				const vk::DescriptorImageInfo image(sampler, view, vk::ImageLayout::eShaderReadOnlyOptimal);
+				const std::array<vk::WriteDescriptorSet, 3> writes = {
+					vk::WriteDescriptorSet(set, 2, 0, type, nullptr, matrices),
+					vk::WriteDescriptorSet(set, 3, 0, type, nullptr, lights),
+					vk::WriteDescriptorSet(set, 0, 0, vk::DescriptorType::eCombinedImageSampler, image)
+				};
+				getContext()->GetDevice().updateDescriptorSets(poly.texture ? 3 : 2, writes.data(), 0, nullptr);
+			}
+			const std::array<u32, 2> offsets = {
+				u32(uniformOffset + polyNumber * stride), u32(lightOffset + poly.lightModel * lightStride)
+			};
+			cmdBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelineLayout, 1, set, offsets);
+			return;
+		}
+		// Naomi 1 textured polygons share the same layout and have no
+		// per-polygon uniform data. Reuse the immutable descriptor for
+		// this image view and sampler until the next uniform update.
+		if (!poly.isNaomi2() && poly.texture != nullptr)
+		{
+			const auto view = static_cast<Texture *>(poly.texture)->GetReadOnlyImageView();
+			const auto sampler = samplerManager->GetSampler(poly, punchThrough);
+			auto& set = textureSets[{view, sampler}];
+			if (!set)
+			{
+				set = perPolyAlloc.alloc();
+				const vk::DescriptorImageInfo info(sampler, view, vk::ImageLayout::eShaderReadOnlyOptimal);
+				const vk::WriteDescriptorSet write(set, 0, 0, vk::DescriptorType::eCombinedImageSampler, info);
+				getContext()->GetDevice().updateDescriptorSets(write, nullptr);
+				CAB_ADD(textureWrites, 1);
+			}
+			else
+				CAB_ADD(textureHits, 1);
+			cmdBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelineLayout, 1, set, unusedOffsets());
+			return;
+		}
+		// A strip appears once. Triangle sorting can revisit the same
+		// polygon many times, so retain the descriptor map in that case.
+		const bool reuse = !poly.isNaomi2() || !config::PerStripSorting;
+		auto it = reuse ? perPolyDescSets.find(&poly) : perPolyDescSets.end();
 		if (it == perPolyDescSets.end())
 		{
 			perPolyDescSet = perPolyAlloc.alloc();
-			std::vector<vk::WriteDescriptorSet> writeDescriptorSets;
+			std::array<vk::WriteDescriptorSet, 3> writes;
+			u32 count = 0;
 
 			vk::DescriptorImageInfo imageInfo;
 			if (poly.texture != nullptr)
 			{
 				imageInfo = vk::DescriptorImageInfo(samplerManager->GetSampler(poly, punchThrough),
 						((Texture *)poly.texture)->GetReadOnlyImageView(), vk::ImageLayout::eShaderReadOnlyOptimal);
-				writeDescriptorSets.emplace_back(perPolyDescSet, 0, 0, vk::DescriptorType::eCombinedImageSampler, imageInfo);
+				writes[count++] = vk::WriteDescriptorSet(perPolyDescSet, 0, 0, vk::DescriptorType::eCombinedImageSampler, imageInfo);
 			}
 
 			vk::DescriptorBufferInfo uniBufferInfo;
@@ -100,23 +162,26 @@ public:
 			{
 				const vk::DeviceSize uniformAlignment = VulkanContext::Instance()->GetUniformBufferAlignment();
 				size_t size = sizeof(N2VertexShaderUniforms) + align(sizeof(N2VertexShaderUniforms), uniformAlignment);
-				uniBufferInfo = vk::DescriptorBufferInfo{ buffer, uniformOffset + polyNumber * size, sizeof(N2VertexShaderUniforms) };
-				writeDescriptorSets.emplace_back(perPolyDescSet, 2, 0, vk::DescriptorType::eUniformBuffer, nullptr, uniBufferInfo);
+				uniBufferInfo = vk::DescriptorBufferInfo{ buffer, uniformOffset + polyNumber * size,
+						grouped ? N2BatchSize * size : sizeof(N2VertexShaderUniforms) };
+				writes[count++] = vk::WriteDescriptorSet(perPolyDescSet, 2, 0, vk::DescriptorType::eUniformBuffer, nullptr, uniBufferInfo);
 
 				size = sizeof(N2LightModel) + align(sizeof(N2LightModel), uniformAlignment);
 				lightBufferInfo = vk::DescriptorBufferInfo{ buffer, lightOffset + poly.lightModel * size, sizeof(N2LightModel) };
-				writeDescriptorSets.emplace_back(perPolyDescSet, 3, 0, vk::DescriptorType::eUniformBuffer, nullptr, lightBufferInfo);
+				writes[count++] = vk::WriteDescriptorSet(perPolyDescSet, 3, 0, vk::DescriptorType::eUniformBuffer, nullptr, lightBufferInfo);
 			}
 
-			getContext()->GetDevice().updateDescriptorSets(writeDescriptorSets, nullptr);
-			perPolyDescSets[&poly] = perPolyDescSet;
+			getContext()->GetDevice().updateDescriptorSets(count, writes.data(), 0, nullptr);
+			if (reuse)
+				perPolyDescSets[&poly] = perPolyDescSet;
 		}
 		else
 			perPolyDescSet = it->second;
-		cmdBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelineLayout, 1, perPolyDescSet, nullptr);
+		cmdBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelineLayout, 1, perPolyDescSet, unusedOffsets());
 	}
 
-	void bindPerPolyDescriptorSets(vk::CommandBuffer cmdBuffer, const ModifierVolumeParam& mvParam, int polyNumber, vk::Buffer buffer,
+	template<class Commands>
+	void bindPerPolyDescriptorSets(Commands cmdBuffer, const ModifierVolumeParam& mvParam, int polyNumber, vk::Buffer buffer,
 			vk::DeviceSize uniformOffset)
 	{
 		if (!mvParam.isNaomi2())
@@ -130,14 +195,15 @@ public:
 			const vk::DeviceSize uniformAlignment = VulkanContext::Instance()->GetUniformBufferAlignment();
 			size_t size = sizeof(N2VertexShaderUniforms) + align(sizeof(N2VertexShaderUniforms), uniformAlignment);
 			vk::DescriptorBufferInfo uniBufferInfo{ buffer, uniformOffset + polyNumber * size, sizeof(N2VertexShaderUniforms) };
-			vk::WriteDescriptorSet writeDescriptorSet(perPolyDescSet, 2, 0, vk::DescriptorType::eUniformBuffer, nullptr, uniBufferInfo);
+			const auto type = dynamicUniforms ? vk::DescriptorType::eUniformBufferDynamic : vk::DescriptorType::eUniformBuffer;
+			vk::WriteDescriptorSet writeDescriptorSet(perPolyDescSet, 2, 0, type, nullptr, uniBufferInfo);
 
 			getContext()->GetDevice().updateDescriptorSets(writeDescriptorSet, nullptr);
 			perPolyDescSets[&mvParam] = perPolyDescSet;
 		}
 		else
 			perPolyDescSet = it->second;
-		cmdBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelineLayout, 1, perPolyDescSet, nullptr);
+		cmdBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelineLayout, 1, perPolyDescSet, unusedOffsets());
 	}
 
 	void bindPerFrameDescriptorSets(vk::CommandBuffer cmdBuffer)
@@ -151,6 +217,9 @@ public:
 		perPolyAlloc.nextFrame();
 		perFrameDescSet = vk::DescriptorSet{};
 		perPolyDescSets.clear();
+		textureSets.clear();
+		modelSets[0].clear();
+		modelSets[1].clear();
 	}
 
 	void term()
@@ -160,6 +229,13 @@ public:
 	}
 
 private:
+	// The layout also applies to non-ELAN draws and modifier volumes.
+	vk::ArrayProxy<const u32> unusedOffsets() const
+	{
+		static const u32 zeros[2] = {};
+		return vk::ArrayProxy<const u32>(dynamicUniforms ? 2 : 0, zeros);
+	}
+
 	VulkanContext *getContext() const { return VulkanContext::Instance(); }
 
 	vk::PipelineLayout pipelineLayout;
@@ -167,7 +243,12 @@ private:
 	DynamicDescSetAlloc perPolyAlloc;
 	vk::DescriptorSet perFrameDescSet = {};
 	std::unordered_map<const void *, vk::DescriptorSet> perPolyDescSets;
+	std::map<std::pair<vk::ImageView, vk::Sampler>, vk::DescriptorSet> textureSets;
 
+	// Frame-local sets share one buffer. Only the uniform range changes
+	// between individual and grouped strips.
+	decltype(textureSets) modelSets[2];
+	bool dynamicUniforms = false;
 	SamplerManager* samplerManager = nullptr;
 };
 
@@ -189,10 +270,14 @@ public:
 					vk::DescriptorSetLayoutBinding(2, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),// fog texture
 					vk::DescriptorSetLayoutBinding(3, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),// palette texture
 			};
+#if defined(__ANDROID__) && !defined(LIBRETRO)
+			dynamicUniforms = settings.platform.isNaomi2();
+#endif
+			const auto bufferType = dynamicUniforms ? vk::DescriptorType::eUniformBufferDynamic : vk::DescriptorType::eUniformBuffer;
 			std::array<vk::DescriptorSetLayoutBinding, 3> perPolyBindings = {
 					vk::DescriptorSetLayoutBinding(0, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),// texture
-					vk::DescriptorSetLayoutBinding(2, vk::DescriptorType::eUniformBuffer, 1, vk::ShaderStageFlagBits::eVertex),			// Naomi2 uniforms
-					vk::DescriptorSetLayoutBinding(3, vk::DescriptorType::eUniformBuffer, 1, vk::ShaderStageFlagBits::eVertex),			// Naomi2 lights
+					vk::DescriptorSetLayoutBinding(2, bufferType, 1, vk::ShaderStageFlagBits::eVertex),			// Naomi2 uniforms
+					vk::DescriptorSetLayoutBinding(3, bufferType, 1, vk::ShaderStageFlagBits::eVertex),			// Naomi2 lights
 			};
 			perFrameLayout = GetContext()->GetDevice().createDescriptorSetLayoutUnique(
 					vk::DescriptorSetLayoutCreateInfo(vk::DescriptorSetLayoutCreateFlags(), perFrameBindings));
@@ -211,14 +296,30 @@ public:
 		}
 	}
 
-	vk::Pipeline GetPipeline(u32 listType, bool sortTriangles, const PolyParam& pp, int gpuPalette, bool dithering)
+	u32 fixedShape = 0;
+	vk::Pipeline GetPipeline(u32 listType, bool sortTriangles, const PolyParam& pp, int gpuPalette, bool dithering, bool grouped = false, bool zeroFogTable = false)
 	{
-		u64 pipehash = hash(listType, sortTriangles, &pp, gpuPalette, dithering);
+		u64 pipehash = hash(listType, sortTriangles, &pp, gpuPalette, dithering, grouped);
+		// Table fog with zero coefficients is the identity. Vertex fog and
+		// mode 3 (replace alpha) must retain their original shaders.
+		const bool plain = zeroFogTable && pp.tsp.FogCtrl == 0;
+		if (plain)
+			pipehash |= u64(2) << 12;
 		const auto &pipeline = pipelines.find(pipehash);
 		if (pipeline != pipelines.end())
 			return pipeline->second.get();
 
-		CreatePipeline(listType, sortTriangles, pp, gpuPalette, dithering);
+		if (plain)
+		{
+			PolyParam copy = pp;
+			copy.tsp.FogCtrl = 2;
+			return GetPipeline(listType, sortTriangles, copy, gpuPalette, dithering, grouped);
+		}
+		CreatePipeline(listType, sortTriangles, pp, gpuPalette, dithering, grouped);
+#ifdef __ANDROID__
+		if (!cabinetContent.empty() && (recordGroups || !grouped))
+			recordCabinetPipeline(listType, sortTriangles, pp, gpuPalette, dithering, grouped);
+#endif
 
 		return *pipelines[pipehash];
 	}
@@ -245,22 +346,36 @@ public:
 		return *depthPassPipelines[pipehash];
 	}
 
+#ifdef __ANDROID__
+	void warmCabinetPipelines(bool textureTarget = false);
+#endif
+
 	void Reset()
 	{
+#ifdef __ANDROID__
+		cabinetContent.clear();
+#endif
 		pipelines.clear();
 		modVolPipelines.clear();
 	}
 
+	bool usesDynamicUniforms() const { return dynamicUniforms; }
 	vk::PipelineLayout GetPipelineLayout() const { return *pipelineLayout; }
 	vk::DescriptorSetLayout GetPerFrameDSLayout() const { return *perFrameLayout; }
 	vk::DescriptorSetLayout GetPerPolyDSLayout() const { return *perPolyLayout; }
 	vk::RenderPass GetRenderPass() const { return renderPass; }
 
 private:
+#ifdef __ANDROID__
+	void recordCabinetPipeline(u32 list, bool sorted, const PolyParam& pp, int palette, bool dither, bool grouped);
+	std::string cabinetContent;
+	bool recordGroups = false;
+	unsigned recordedPipelines = 0;
+#endif
 	void CreateModVolPipeline(ModVolMode mode, int cullMode, bool naomi2);
 	void CreateDepthPassPipeline(int cullMode, bool naomi2);
 
-	u64 hash(u32 listType, bool sortTriangles, const PolyParam *pp, int gpuPalette, bool dithering) const
+	u64 hash(u32 listType, bool sortTriangles, const PolyParam *pp, int gpuPalette, bool dithering, bool grouped = false) const
 	{
 		u64 hash = pp->pcw.Gouraud | (pp->pcw.Offset << 1) | (pp->pcw.Texture << 2) | (pp->pcw.Shadow << 3)
 			| (((pp->tileclip >> 28) == 3) << 4);
@@ -271,9 +386,15 @@ private:
 			| (pp->tsp.DstInstr << 17);
 		hash |= (pp->isp.ZWriteDis << 20) | (pp->isp.CullMode << 21) | (pp->isp.DepthMode << 23);
 		hash |= ((u64)sortTriangles << 26) | ((u64)gpuPalette << 27) | ((u64)pp->isNaomi2() << 29);
-		hash |= (u64)(!settings.platform.isNaomi2() && config::NativeDepthInterpolation) << 30;
+		hash |= (u64)(pp->clipPlane > 0 || (!settings.platform.isNaomi2() && config::NativeDepthInterpolation)) << 30;
 		hash |= (u64)(pp->tcw.PixelFmt == PixelBumpMap) << 31;
 		hash |= (u64)dithering << 32;
+		hash |= u64(pp->localTriangles) << 34;
+		hash |= u64(grouped) << 35;
+		hash |= u64(fixedShape) << 40;
+		// The fragment shader also specializes trilinear filtering.
+		hash |= u64(pp->pcw.Texture && pp->tsp.FilterMode > 1
+				&& listType != ListType_Punch_Through && pp->tcw.MipMapped) << 33;
 
 		return hash;
 	}
@@ -286,7 +407,7 @@ private:
 		return cullMode | ((int)naomi2 << 2) | ((int)(!settings.platform.isNaomi2() && config::NativeDepthInterpolation) << 3);
 	}
 
-	vk::PipelineVertexInputStateCreateInfo GetMainVertexInputStateCreateInfo(bool full = true, bool naomi2 = false) const
+	vk::PipelineVertexInputStateCreateInfo GetMainVertexInputStateCreateInfo(bool full = true, bool naomi2 = false, bool grouped = false) const
 	{
 		// Vertex input state
 		static const vk::VertexInputBindingDescription vertexBindingDescriptions[] =
@@ -300,6 +421,7 @@ private:
 				vk::VertexInputAttributeDescription(2, 0, vk::Format::eR8G8B8A8Unorm, offsetof(Vertex, spc)),	// offset color
 				vk::VertexInputAttributeDescription(3, 0, vk::Format::eR32G32Sfloat, offsetof(Vertex, u)),		// tex coord
 				vk::VertexInputAttributeDescription(4, 0, vk::Format::eR32G32B32Sfloat, offsetof(Vertex, nx)),	// naomi2 normal
+				vk::VertexInputAttributeDescription(5, 0, vk::Format::eR8Uint, offsetof(Vertex, col1)),
 		};
 		static const vk::VertexInputAttributeDescription vertexInputLightAttributeDescriptions[] =
 		{
@@ -316,12 +438,12 @@ private:
 
 			if (naomi2)
 			{
-				attributeDescriptionSize = std::size(vertexInputAttributeDescriptions);
+				attributeDescriptionSize = std::size(vertexInputAttributeDescriptions) - !grouped;
 			}
 			else
 			{
 				// naomi2 normal not needed
-				attributeDescriptionSize = std::size(vertexInputAttributeDescriptions) - 1;
+				attributeDescriptionSize = std::size(vertexInputAttributeDescriptions) - 2;
 			}
 		}
 		
@@ -334,8 +456,9 @@ private:
 		);
 	}
 
-	void CreatePipeline(u32 listType, bool sortTriangles, const PolyParam& pp, int gpuPalette, bool dithering);
+	void CreatePipeline(u32 listType, bool sortTriangles, const PolyParam& pp, int gpuPalette, bool dithering, bool grouped = false);
 
+	bool dynamicUniforms = false;
 	std::map<u64, vk::UniquePipeline> pipelines;
 	std::map<u32, vk::UniquePipeline> modVolPipelines;
 	std::map<u32, vk::UniquePipeline> depthPassPipelines;

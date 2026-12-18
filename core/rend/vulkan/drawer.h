@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
 	Created on: Oct 8, 2019
 
@@ -31,6 +32,7 @@
 #include <vector>
 #include <glm/gtc/type_ptr.hpp>
 
+namespace elan { int meshMask(const rend_context&,const PolyParam&); void resetMasks(); }
 class BaseDrawer
 {
 public:
@@ -45,7 +47,8 @@ protected:
 	void SetBaseScissor(const vk::Extent2D& viewport = vk::Extent2D());
 	void scaleAndWriteFramebuffer(vk::CommandBuffer commandBuffer, FramebufferAttachment *finalFB);
 
-	void SetScissor(vk::CommandBuffer cmdBuffer, const vk::Rect2D& scissor)
+	template<class Commands>
+	void SetScissor(Commands cmdBuffer, const vk::Rect2D& scissor)
 	{
 		if (scissor != currentScissor)
 		{
@@ -117,21 +120,50 @@ protected:
 	}
 
 	template<typename Offsets>
-	void packNaomi2Uniforms(BufferPacker& packer, Offsets& offsets, std::vector<u8>& n2uniforms, bool trModVolIncluded)
+	size_t reserveNaomi2Uniforms(BufferPacker& packer, Offsets& offsets, bool trModVolIncluded, std::vector<u8>* staging = nullptr)
 	{
-		size_t n2UniformSize = sizeof(N2VertexShaderUniforms) + align(sizeof(N2VertexShaderUniforms), GetContext()->GetUniformBufferAlignment());
-		int items = rendContext->global_param_op.size() + rendContext->global_param_pt.size() + rendContext->global_param_tr.size() + rendContext->global_param_mvo.size();
-		if (trModVolIncluded)
-			items += rendContext->global_param_mvo_tr.size();
-		n2uniforms.resize(items * n2UniformSize);
+		const size_t stride = sizeof(N2VertexShaderUniforms) + align(sizeof(N2VertexShaderUniforms), GetContext()->GetUniformBufferAlignment());
+		const size_t pt = rendContext->global_param_op.size() * stride;
+		const size_t tr = pt + rendContext->global_param_pt.size() * stride;
+		const size_t mv = tr + rendContext->global_param_tr.size() * stride;
+		const size_t trMv = mv + rendContext->global_param_mvo.size() * stride;
+		const size_t bytes = trMv + (trModVolIncluded ? rendContext->global_param_mvo_tr.size() * stride : 0);
+		if (staging)
+			staging->resize(bytes);
+		offsets.naomi2OpaqueOffset = packer.addUniform(staging ? staging->data() : nullptr, bytes);
+		offsets.naomi2PunchThroughOffset = offsets.naomi2OpaqueOffset + pt;
+		offsets.naomi2TranslucentOffset = offsets.naomi2OpaqueOffset + tr;
+		offsets.naomi2ModVolOffset = offsets.naomi2OpaqueOffset + mv;
+		offsets.naomi2TrModVolOffset = offsets.naomi2OpaqueOffset + trMv;
+		return stride;
+	}
+
+	template<typename Offsets>
+	void packNaomi2Uniforms(BufferPacker& packer, Offsets& offsets, std::vector<u8>& staging, bool trModVolIncluded)
+	{
+		const size_t stride = reserveNaomi2Uniforms(packer, offsets, trModVolIncluded, &staging);
+		writeNaomi2Uniforms(staging.data(), stride, trModVolIncluded);
+	}
+
+	static bool hasStripDraw(const PolyParam& pp)
+	{
+		return pp.resident.count != 0 || pp.count >= 3;
+	}
+
+	void writeNaomi2Uniforms(u8 *n2uniforms, size_t n2UniformSize, bool trModVolIncluded,
+			const std::vector<u8> *grouped = nullptr)
+	{
 		size_t bufIdx = 0;
-		auto addUniform = [&](const PolyParam& pp, int polyNumber) {
-			if (pp.isNaomi2())
+		auto addUniform = [&](const PolyParam& pp, int polyNumber, bool referenced = false) {
+			if (pp.isNaomi2() && (trModVolIncluded || referenced || hasStripDraw(pp)))
 			{
 				N2VertexShaderUniforms& uni = *(N2VertexShaderUniforms *)&n2uniforms[bufIdx];
 				memcpy(glm::value_ptr(uni.mvMat), rendContext->matrices[pp.mvMatrix].mat, sizeof(uni.mvMat));
 				memcpy(glm::value_ptr(uni.normalMat), rendContext->matrices[pp.normalMatrix].mat, sizeof(uni.normalMat));
 				memcpy(glm::value_ptr(uni.projMat), rendContext->matrices[pp.projMatrix].mat, sizeof(uni.projMat));
+				// The homogeneous vertex shader uses Z for clipping only.
+				if (pp.clipPlane > 0)
+					uni.projMat[3][2] = pp.clipPlane;
 				uni.bumpMapping = pp.pcw.Texture == 1 && pp.tcw.PixelFmt == PixelBumpMap;
 				uni.polyNumber = polyNumber;
 				for (size_t i = 0; i < 2; i++)
@@ -143,19 +175,29 @@ protected:
 			}
 			bufIdx += n2UniformSize;
 		};
+		// Keep descriptor offsets stable. Culled and merged strips leave holes,
+		// but a grouped draw still indexes its members' original uniforms.
 		for (const PolyParam& pp : rendContext->global_param_op)
-			addUniform(pp, 0);
-		size_t ptOffset = bufIdx;
+		{
+			const bool mask = !trModVolIncluded && !rendContext->isRTT && pp.resident.count;
+			addUniform(pp, mask ? elan::meshMask(*rendContext, pp) : 0);
+		}
+		elan::resetMasks();
 		for (const PolyParam& pp : rendContext->global_param_pt)
 			addUniform(pp, 0);
-		size_t trOffset = bufIdx;
-		if (!rendContext->global_param_tr.empty())
+		const auto& tr = rendContext->global_param_tr;
+		if (!tr.empty())
 		{
-			u32 firstVertexIdx = rendContext->idx[rendContext->global_param_tr[0].first];
-			for (const PolyParam& pp : rendContext->global_param_tr)
-				addUniform(pp, ((&pp - &rendContext->global_param_tr[0]) << 17) - firstVertexIdx);
+			const auto& first = tr.front();
+			const u32 firstVertexIdx = trModVolIncluded && first.count && first.first < rendContext->idx.size()
+					? rendContext->idx[first.first] : 0;
+			const bool sorted = !rendContext->sortedTriangles.empty();
+			for (size_t i = 0; i < tr.size(); ++i)
+			{
+				const bool member = grouped && i < grouped->size() && (*grouped)[i];
+				addUniform(tr[i], trModVolIncluded ? (i << 17) - firstVertexIdx : 0, sorted || member);
+			}
 		}
-		size_t mvOffset = bufIdx;
 		for (const ModifierVolumeParam& mvp : rendContext->global_param_mvo)
 		{
 			if (mvp.isNaomi2())
@@ -166,7 +208,6 @@ protected:
 			}
 			bufIdx += n2UniformSize;
 		}
-		size_t trMvOffset = bufIdx;
 		if (trModVolIncluded)
 			for (const ModifierVolumeParam& mvp : rendContext->global_param_mvo_tr)
 			{
@@ -178,11 +219,6 @@ protected:
 				}
 				bufIdx += n2UniformSize;
 			}
-		offsets.naomi2OpaqueOffset = packer.addUniform(n2uniforms.data(), bufIdx);
-		offsets.naomi2PunchThroughOffset = offsets.naomi2OpaqueOffset + ptOffset;
-		offsets.naomi2TranslucentOffset = offsets.naomi2OpaqueOffset + trOffset;
-		offsets.naomi2ModVolOffset = offsets.naomi2OpaqueOffset + mvOffset;
-		offsets.naomi2TrModVolOffset = offsets.naomi2OpaqueOffset + trMvOffset;
 	}
 
 	vk::DeviceSize packNaomi2Lights(BufferPacker& packer)
@@ -219,11 +255,16 @@ class Drawer : public BaseDrawer
 {
 public:
 	virtual ~Drawer() = default;
+	elan::StripArena arena;
+	std::unique_ptr<BufferData> stripBuffer;
+	void prepareStrips(TA_context *ctx);
 
 	void Term()
 	{
 		descriptorSets.term();
 		mainBuffers.clear();
+		stripBuffer.reset();
+		arena = {};
 	}
 
 	bool Draw(const Texture *fogTexture, const Texture *paletteTexture);
@@ -239,6 +280,10 @@ protected:
 	{
 		descriptorSets.nextFrame();
 		imageIndex = (imageIndex + 1) % GetSwapChainSize();
+		checkSorting();
+	}
+	void checkSorting()
+	{
 		if (perStripSorting != config::PerStripSorting)
 		{
 			perStripSorting = config::PerStripSorting;
@@ -251,22 +296,29 @@ protected:
 		this->pipelineManager = pipelineManager;
 		this->samplerManager = samplerManager;
 
-		descriptorSets.init(samplerManager, pipelineManager->GetPipelineLayout(), pipelineManager->GetPerFrameDSLayout(), pipelineManager->GetPerPolyDSLayout());
+		descriptorSets.init(samplerManager, pipelineManager->GetPipelineLayout(), pipelineManager->GetPerFrameDSLayout(),
+				pipelineManager->GetPerPolyDSLayout(), pipelineManager->usesDynamicUniforms());
 	}
 
 	int GetCurrentImage() const { return imageIndex; }
 
 	vk::CommandBuffer currentCommandBuffer;
+    vk::RenderPass splitPass{};
+    vk::CommandBuffer secondaries[2]{};
+    bool splitDraw=false;
 	SamplerManager *samplerManager = nullptr;
 	bool renderPassStarted = false;
 
 private:
 	void SortTriangles();
-	void DrawPoly(const vk::CommandBuffer& cmdBuffer, u32 listType, bool sortTriangles, const PolyParam& poly, u32 first, u32 count);
-	void DrawSorted(const vk::CommandBuffer& cmdBuffer, const std::vector<SortedTriangle>& polys, u32 first, u32 last, bool multipass);
+	vk::Pipeline boundPipeline{};
+	void DrawPoly(const vk::CommandBuffer& cmdBuffer, u32 listType, bool sortTriangles, const PolyParam& poly, u32 first, u32 count, bool linear = false, bool grouped = false);
+	std::vector<u8> groupedStrips;
+	void DrawSorted(const vk::CommandBuffer& cmdBuffer, const std::vector<SortedTriangle>& polys, u32 first, u32 last, bool multipass, u32 vertexBase);
 	void DrawList(const vk::CommandBuffer& cmdBuffer, u32 listType, bool sortTriangles, const std::vector<PolyParam>& polys, u32 first, u32 last);
 	void DrawModVols(const vk::CommandBuffer& cmdBuffer, int first, int count);
-	void UploadMainBuffer(const VertexShaderUniforms& vertexUniforms, const FragmentShaderUniforms& fragmentUniforms);
+	u32 UploadMainBuffer(const VertexShaderUniforms& vertexUniforms, const FragmentShaderUniforms& fragmentUniforms, BufferPacker& packer, BufferData *&pending, size_t& stride, bool defer);
+	void WriteMainBuffer(BufferPacker& packer, BufferData& buffer, size_t uniformStride);
 
 	int imageIndex = 0;
 	struct {
@@ -285,12 +337,20 @@ private:
 	vk::Buffer curMainBuffer;
 	PipelineManager *pipelineManager = nullptr;
 	bool perStripSorting = false;
+	bool zeroFogTable = false;
 	bool dithering = false;
 };
 
 class ScreenDrawer : public Drawer
 {
 public:
+#ifdef __ANDROID__
+	void warmGamePipelines()
+	{
+		checkSorting();
+		screenPipelineManager->warmCabinetPipelines();
+	}
+#endif
 	void Init(SamplerManager *samplerManager, ShaderManager *shaderManager, const vk::Extent2D& viewport);
 
 	void Term()
@@ -322,7 +382,7 @@ public:
 
 protected:
 	vk::CommandBuffer BeginRenderPass() override;
-	u32 GetSwapChainSize() override { return 2; }
+	u32 GetSwapChainSize() override { return GetContext()->GetSwapChainSize() >= 3 ? 3 : 2; }
 
 private:
 	std::unique_ptr<PipelineManager> screenPipelineManager;
@@ -344,6 +404,18 @@ private:
 class TextureDrawer : public Drawer
 {
 public:
+#ifdef __ANDROID__
+	void warmGamePipelines()
+	{
+		if (settings.platform.isNaomi2() && config::RenderToTextureBuffer)
+		{
+			rttPipelineManager->CheckSettingsChange();
+			checkSorting();
+			rttPipelineManager->warmCabinetPipelines(true);
+		}
+	}
+#endif
+	void prepareTarget(rend_context& ctx);
 	void Init(SamplerManager *samplerManager, ShaderManager *shaderManager, TextureCache *textureCache);
 
 	void Term()
@@ -367,6 +439,7 @@ private:
 	std::unique_ptr<RttPipelineManager> rttPipelineManager;
 
 	Texture *texture = nullptr;
+	bool prepared = false;
 	std::vector<vk::UniqueFramebuffer> framebuffers;
 	std::unique_ptr<FramebufferAttachment> colorAttachment;
 	std::unique_ptr<FramebufferAttachment> depthAttachment;

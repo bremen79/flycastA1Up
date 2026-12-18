@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
     Created on: Oct 2, 2019
 
@@ -26,7 +27,7 @@
 
 bool BaseVulkanRenderer::BaseInit(vk::RenderPass renderPass, int subpass)
 {
-	texCommandPool.Init();
+	texCommandPool.Init(GetContext()->GetSwapChainSize() >= 3 ? 3 : 2);
 	fbCommandPool.Init();
 	quadPipeline = std::make_unique<QuadPipeline>(false, false);
 	quadPipeline->Init(&shaderManager, renderPass, subpass);
@@ -97,7 +98,16 @@ void BaseVulkanRenderer::Process(TA_context* ctx)
 		resetTextureCache = false;
 	}
 
-	texCommandPool.BeginFrame();
+	// A texture pass and the screen pass share one command pool. With
+	// two slots, every new screen pass can stall on the last one.
+	bool extraRttSlot = false;
+#ifdef __ANDROID__
+	extraRttSlot = ctx->rend.isRTT && settings.platform.isNaomi2()
+			&& config::RendererType == RenderType::Vulkan && !config::RenderToTextureBuffer
+			&& GetContext()->GetVendorID() == VulkanContext::VENDOR_ARM
+			&& GetContext()->GetSwapChainSize() >= 3;
+#endif
+	texCommandPool.BeginFrame(extraRttSlot);
 	textureCache.SetCurrentIndex(texCommandPool.GetIndex());
 	textureCache.Cleanup();
 
@@ -117,7 +127,7 @@ void BaseVulkanRenderer::Process(TA_context* ctx)
 
 void BaseVulkanRenderer::ReInitOSD()
 {
-	texCommandPool.Init();
+	texCommandPool.Init(GetContext()->GetSwapChainSize() >= 3 ? 3 : 2);
 	fbCommandPool.Init();
 }
 
@@ -206,6 +216,7 @@ void BaseVulkanRenderer::CheckFogTexture()
 
 	fogTexture->SetCommandBuffer(texCommandBuffer);
 	fogTexture->UploadToGPU(128, 2, texData, false);
+	fogTexture->checkFogBytes(texData);
 	fogTexture->SetCommandBuffer(nullptr);
 }
 
@@ -241,6 +252,17 @@ bool BaseVulkanRenderer::presentFramebuffer()
 class VulkanRenderer final : public BaseVulkanRenderer
 {
 public:
+#ifdef __ANDROID__
+	void warmGamePipelines() override
+	{
+		try {
+			screenDrawer.warmGamePipelines();
+			textureDrawer.warmGamePipelines();
+		} catch (const vk::SystemError& e) {
+			WARN_LOG(RENDERER, "Pipeline warmup failed: %s", e.what());
+		}
+	}
+#endif
 	bool Init() override
 	{
 		NOTICE_LOG(RENDERER, "VulkanRenderer::Init");
@@ -275,6 +297,10 @@ public:
 		}
 	}
 
+#ifdef __ANDROID__
+	bool supportsCachedRanges() const override { return true; }
+#endif
+
 	void Process(TA_context* ctx) override
 	{
 		try {
@@ -291,6 +317,17 @@ public:
 				screenDrawer.EndRenderPass();
 			}
 			BaseVulkanRenderer::Process(ctx);
+#ifdef __ANDROID__
+			// Finish all guest memory work before allowing the next submission.
+			if (ctx->rend.isRTT && !config::RenderToTextureBuffer && !config::EmulateFramebuffer
+					&& config::ThreadedRendering
+					&& !settings.network.online && !config::GGPOEnable)
+			{
+				textureDrawer.prepareTarget(ctx->rend);
+				ctx->gpuOnlyTargetReady = true;
+			}
+#endif
+			pending = ctx;
 		} catch (const vk::OutOfDeviceMemoryError& e) {
 			ERROR_LOG(RENDERER, "Vulkan out of device memory: %s", e.what());
 			throw RendererException("Out of device memory");
@@ -311,6 +348,7 @@ public:
 				drawer = &screenDrawer;
 			}
 			drawer->setRendContext(rendContext);
+			drawer->prepareStrips(pending);
 			drawer->Draw(fogTexture.get(), paletteTexture.get());
 			if (config::EmulateFramebuffer || rendContext->isRTT)
 				// delay ending the render pass in case of multi render
@@ -354,6 +392,7 @@ protected:
 
 private:
 	SamplerManager samplerManager;
+	TA_context *pending = nullptr;
 	ScreenDrawer screenDrawer;
 	TextureDrawer textureDrawer;
 	bool emulateFramebuffer = false;

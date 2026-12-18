@@ -1,3 +1,5 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
+#include "cabinet.h"
 /*
     Created on: Oct 2, 2019
 
@@ -35,6 +37,9 @@
 #include "vulkan_driver.h"
 #include "rend/transform_matrix.h"
 #include "swappyvk.h"
+#ifdef __ANDROID__
+#include "util/worker_thread.h"
+#endif
 #if defined(__ANDROID__) && HOST_CPU == CPU_ARM64
 #include "adreno.h"
 #endif
@@ -380,6 +385,52 @@ void VulkanContext::InitImgui()
 		throw FlycastException("Vulkan ImGui initialization failed");
 }
 
+#ifdef __ANDROID__
+
+// Only one presentation may be outstanding. The renderer owns the future
+// and waits before acquiring another image or changing the swapchain.
+namespace {
+thread_local bool insidePrep = false;
+bool skipMainPresent = false;
+std::future<void> prepDone;
+WorkerThread& prepWorker() {
+    static WorkerThread task("Flycast-display");
+    return task;
+}
+void finishPrep() {
+    if (!insidePrep && prepDone.valid()) prepDone.get();
+}
+}
+struct VulkanContext::Presenter
+{
+	explicit Presenter(vk::Queue queue) : queue(queue) {}
+
+	vk::Queue queue;
+	WorkerThread thread{"Flycast-present"};
+	std::future<bool> pending;
+    std::future<void> submission;
+
+	void submit(vk::SwapchainKHR chain, u32 image, vk::Semaphore ready)
+	{
+		pending = thread.runFuture([queue = queue, chain, image, ready]() {
+			CAB_TIME(swapUs);
+			cabinet::PresentScope presenting(cabinet::asyncPresentStart);
+			try {
+				vk::Result result = queue.presentKHR(vk::PresentInfoKHR(1, &ready, 1, &chain, &image));
+				if (result == vk::Result::eSuccess || result == vk::Result::eSuboptimalKHR)
+				{
+					CAB_ADD(vkPresents, 1);
+					return true;
+				}
+			} catch (const vk::SystemError& e) {
+				INFO_LOG(RENDERER, "Vulkan presentation failed: %s", e.what());
+			}
+			return false;
+		});
+	}
+};
+#endif
+
 bool VulkanContext::InitDevice()
 {
 	if (!instance)
@@ -560,8 +611,16 @@ bool VulkanContext::InitDevice()
 			NOTICE_LOG(RENDERER, "Fragment stores & atomic not supported: no per-pixel sorting");
 
 		// create a UniqueDevice
-		float queuePriority = 1.0f;
-		vk::DeviceQueueCreateInfo deviceQueueCreateInfo(vk::DeviceQueueCreateFlags(), graphicsQueueIndex, 1, &queuePriority);
+		u32 queueCount = 1;
+#if defined(__ANDROID__) && defined(SWAPPY)
+		// A distinct queue in the same family allows graphics submissions
+		// during a blocking Android present without ownership transfers.
+		if (physicalDeviceProperties.vendorID == VENDOR_ARM && graphicsQueueIndex == presentQueueIndex
+				&& queueFamilyProperties[graphicsQueueIndex].queueCount >= 2)
+			queueCount = 2;
+#endif
+		float priorities[] = { 1.f, 1.f };
+		vk::DeviceQueueCreateInfo deviceQueueCreateInfo({}, graphicsQueueIndex, queueCount, priorities);
 
 		if (getPhysicalDeviceProperties2Supported)
 		{
@@ -582,7 +641,11 @@ bool VulkanContext::InitDevice()
 
 	    // Queues
 	    graphicsQueue = device->getQueue(graphicsQueueIndex, 0);
-	    presentQueue = device->getQueue(presentQueueIndex, 0);
+		presentQueue = device->getQueue(presentQueueIndex, 0);
+#ifdef __ANDROID__
+		if (queueCount == 2)
+			presenter = std::make_unique<Presenter>(device->getQueue(presentQueueIndex, 1));
+#endif
 	    swappyvk::setQueueFamilyIndex(googleTimingSupported, device.get(), presentQueue, presentQueueIndex);
 
 	    // Descriptor pool
@@ -596,7 +659,7 @@ bool VulkanContext::InitDevice()
 			vk::DescriptorPoolSize(vk::DescriptorType::eStorageTexelBuffer, 2),
             vk::DescriptorPoolSize(vk::DescriptorType::eUniformBuffer, 80000),
             vk::DescriptorPoolSize(vk::DescriptorType::eStorageBuffer, 100),
-            vk::DescriptorPoolSize(vk::DescriptorType::eUniformBufferDynamic, 2),
+            vk::DescriptorPoolSize(vk::DescriptorType::eUniformBufferDynamic, 80000),
             vk::DescriptorPoolSize(vk::DescriptorType::eStorageBufferDynamic, 2),
             vk::DescriptorPoolSize(vk::DescriptorType::eInputAttachment, 100)
         };
@@ -685,6 +748,11 @@ void VulkanContext::CreateSwapChain()
 {
 	try
 	{
+#ifdef __ANDROID__
+		waitDisplaySubmit();
+    if (presenter && presenter->pending.valid())
+			presenter->pending.get();
+#endif
 		device->waitIdle();
 
 		if (!drawFences.empty())
@@ -989,19 +1057,27 @@ bool VulkanContext::recreateSwapChainIfNeeded()
 
 void VulkanContext::NewFrame()
 {
+    waitDisplaySubmit();
+#ifdef __ANDROID__
+	if (presenter && presenter->pending.valid() && !presenter->pending.get())
+		resized = true;
+#endif
 	recreateSwapChainIfNeeded();
 	if (!IsValid())
 		throw InvalidVulkanContext();
-	vk::Result res = device->acquireNextImageKHR(*swapChain, UINT64_MAX, *imageAcquiredSemaphores[currentSemaphore], nullptr, &currentImage);
-	if (res != vk::Result::eSuccess)
-		throw InvalidVulkanContext();
-	try {
-		res = device->waitForFences(*drawFences[currentImage], true, UINT64_MAX);
+	{
+		CAB_TIME(acquireUs);
+		vk::Result res = device->acquireNextImageKHR(*swapChain, UINT64_MAX, *imageAcquiredSemaphores[currentSemaphore], nullptr, &currentImage);
 		if (res != vk::Result::eSuccess)
 			throw InvalidVulkanContext();
-	} catch (const vk::SystemError& e) {
-		WARN_LOG(RENDERER, "vk:SystemError: %s", e.what());
-		throw FlycastException("Vulkan system error");
+		try {
+			res = device->waitForFences(*drawFences[currentImage], true, UINT64_MAX);
+			if (res != vk::Result::eSuccess)
+				throw InvalidVulkanContext();
+		} catch (const vk::SystemError& e) {
+			WARN_LOG(RENDERER, "vk:SystemError: %s", e.what());
+			throw FlycastException("Vulkan system error");
+		}
 	}
 	device->resetCommandPool(*commandPools[currentImage], vk::CommandPoolResetFlagBits::eReleaseResources);
 	inFlightObjects[currentImage].clear();
@@ -1021,22 +1097,41 @@ void VulkanContext::BeginRenderPass()
 			vk::SubpassContents::eInline);
 }
 
+void VulkanContext::waitDisplaySubmit() const {
+    finishPrep();
+    if (presenter && presenter->submission.valid()) presenter->submission.get();
+}
 void VulkanContext::EndFrame(vk::CommandBuffer overlayCmdBuffer)
 {
 	if (!IsValid())
 		return;
 	vk::CommandBuffer commandBuffer = *commandBuffers[currentImage];
-	commandBuffer.endRenderPass();
-	commandBuffer.end();
-	vk::PipelineStageFlags wait_stage(vk::PipelineStageFlagBits::eColorAttachmentOutput);
-	std::vector<vk::CommandBuffer> allCmdBuffers;
-	if (overlayCmdBuffer)
-		allCmdBuffers.push_back(overlayCmdBuffer);
-	allCmdBuffers.push_back(commandBuffer);
-	vk::SubmitInfo submitInfo(*imageAcquiredSemaphores[currentSemaphore], wait_stage, allCmdBuffers, *renderCompleteSemaphores[currentImage]);
-	device->resetFences(*drawFences[currentImage]);
-	graphicsQueue.submit(submitInfo, *drawFences[currentImage]);
-	currentSemaphore = (currentSemaphore + 1) % imageAcquiredSemaphores.size();
+	waitDisplaySubmit();
+    const auto fence=*drawFences[currentImage];
+    device->resetFences(fence);
+    auto complete=[cmd=commandBuffer, overlayCmdBuffer, fence, queue=graphicsQueue,
+                   acquire=*imageAcquiredSemaphores[currentSemaphore], ready=*renderCompleteSemaphores[currentImage]]() {
+        cmd.endRenderPass();
+        cmd.end();
+        vk::PipelineStageFlags stage(vk::PipelineStageFlagBits::eColorAttachmentOutput);
+        vk::CommandBuffer commands[]={overlayCmdBuffer,cmd};
+        const vk::SubmitInfo info(1,&acquire,&stage,overlayCmdBuffer?2:1,commands+(!overlayCmdBuffer),1,&ready);
+        queue.submit(info,fence);
+    };
+    bool queued=false;
+#if defined(__ANDROID__) && defined(SWAPPY)
+    if (presenter && !config::FramePacing && config::ThreadedRendering && !gui_is_open()
+            && config::RendererType==RenderType::Vulkan && settings.platform.isNaomi2()
+            && !settings.network.online && !config::GGPOEnable) {
+        try {
+            presenter->submission=presenter->thread.runFuture(complete);
+            queued=true;
+
+        } catch(const std::system_error&) {}
+    }
+#endif
+    if(!queued) complete();
+    currentSemaphore = (currentSemaphore + 1) % imageAcquiredSemaphores.size();
 	assert(rendering);
 	rendering = false;
 	renderDone = true;
@@ -1044,11 +1139,41 @@ void VulkanContext::EndFrame(vk::CommandBuffer overlayCmdBuffer)
 
 void VulkanContext::Present() noexcept
 {
+    if (!insidePrep && skipMainPresent) {
+        skipMainPresent = false;
+        return;
+    }
+    finishPrep();
 	if (renderDone)
 	{
 		try {
 			DoSwapAutomation();
-			vk::Result res = swappyvk::present(presentQueue, vk::PresentInfoKHR(1, &(*renderCompleteSemaphores[currentImage]), 1, &(*swapChain), &currentImage));
+#if defined(__ANDROID__) && defined(SWAPPY)
+			if (presenter && !config::FramePacing && config::ThreadedRendering && !gui_is_open()
+					&& config::RendererType == RenderType::Vulkan && settings.platform.isNaomi2()
+					&& !settings.network.online && !config::GGPOEnable)
+			{
+				swappyvk::detachSwapchain();
+				try {
+					presenter->submit(*swapChain, currentImage, *renderCompleteSemaphores[currentImage]);
+				} catch (const std::system_error& e) {
+					WARN_LOG(RENDERER, "Cannot start presentation thread: %s", e.what());
+					waitDisplaySubmit();
+                    presenter.reset();
+				}
+			}
+			if (!presenter || !presenter->pending.valid())
+			{
+#endif
+				waitDisplaySubmit();
+                vk::Result res = swappyvk::present(presentQueue, vk::PresentInfoKHR(1, &(*renderCompleteSemaphores[currentImage]), 1, &(*swapChain), &currentImage));
+#ifdef __ANDROID__
+				if (res == vk::Result::eSuccess || res == vk::Result::eSuboptimalKHR)
+					CAB_ADD(vkPresents, 1);
+#endif
+#if defined(__ANDROID__) && defined(SWAPPY)
+			}
+#endif
 #if defined(VK_USE_PLATFORM_METAL_EXT) || defined(__APPLE__)
 			// presentKHR lists eSuboptimalKHR as a success code so it is
 			// returned rather than thrown. Treat it as a request to
@@ -1138,8 +1263,17 @@ void VulkanContext::DrawFrame(vk::ImageView imageView, const vk::Extent2D& exten
 
 void VulkanContext::WaitIdle() const
 {
+    waitDisplaySubmit();
 	try {
+#ifdef __ANDROID__
+		if (presenter && presenter->pending.valid())
+			presenter->pending.wait();
+#endif
 		graphicsQueue.waitIdle();
+#ifdef __ANDROID__
+		if (presenter)
+			presenter->queue.waitIdle();
+#endif
 	} catch (const vk::Error &err) {
 		WARN_LOG(RENDERER, "WaitIdle: %s", err.what());
 	}
@@ -1160,7 +1294,35 @@ extern Renderer *renderer;
 
 void VulkanContext::PresentFrame(vk::Image image, vk::ImageView imageView, const vk::Extent2D& extent, float aspectRatio) noexcept
 {
-	lastFrameView = imageView;
+    bool osdReady=false;
+    if (!insidePrep) {
+        finishPrep();
+        skipMainPresent=false;
+        static unsigned eligible=0;
+        if (imageView && IsValid() && !resized && !rendering && !renderDone
+            && presenter && !config::FramePacing && config::ThreadedRendering && !gui_is_open()
+            && config::RendererType==RenderType::Vulkan && settings.platform.isNaomi2()
+            && !settings.network.online && !config::GGPOEnable && !config::FloatVMUs
+            && !settings.input.fastForwardMode && ++eligible>5) {
+            // Keep GUI work, input and callbacks on their original thread.
+            gui_draw_osd();
+            osdReady=true;
+            auto data=ImGui::GetDrawData();
+            if (data && !data->CmdListsCount && !gui_is_open() && !resized) {
+                try {
+                    prepDone=prepWorker().runFuture([this,image,imageView,size=extent,aspectRatio]() {
+                        insidePrep=true;
+                        PresentFrame(image,imageView,size,aspectRatio);
+                        Present();
+                        insidePrep=false;
+                    });
+                    skipMainPresent=true;
+                    return;
+                } catch (const std::system_error&) {}
+            }
+        }
+    }
+    lastFrameView = imageView;
 	lastFrameExtent = extent;
 	lastFrameAR = aspectRatio;
 
@@ -1169,7 +1331,7 @@ void VulkanContext::PresentFrame(vk::Image image, vk::ImageView imageView, const
 		try {
 			NewFrame();
 			auto overlayCmdBuffer = PrepareOverlay(config::FloatVMUs, true);
-			gui_draw_osd();
+			if (!insidePrep && !osdReady) gui_draw_osd();
 			if (GetVendorID() == VulkanContext::VENDOR_NVIDIA && image)
 			{
 				vk::ImageMemoryBarrier barrier(
@@ -1195,7 +1357,7 @@ void VulkanContext::PresentFrame(vk::Image image, vk::ImageView imageView, const
 				DrawFrame(imageView, extent, aspectRatio);
 
 			DrawOverlay(settings.display.uiScale, config::FloatVMUs, true);
-			imguiDriver->renderDrawData(ImGui::GetDrawData(), false);
+			if (!insidePrep) imguiDriver->renderDrawData(ImGui::GetDrawData(), false);
 			EndFrame(overlayCmdBuffer);
 			static_cast<BaseVulkanRenderer*>(renderer)->RenderVideoRouting();
 			
@@ -1208,15 +1370,21 @@ void VulkanContext::PresentFrame(vk::Image image, vk::ImageView imageView, const
 
 void VulkanContext::PresentLastFrame()
 {
+    finishPrep();
 	if (lastFrameView && IsValid())
 		DrawFrame(lastFrameView, lastFrameExtent, lastFrameAR);
 }
 
 void VulkanContext::term()
 {
+    finishPrep();
+    skipMainPresent=false;
 	lastFrameView = nullptr;
 	if (device && graphicsQueue)
 		WaitIdle();
+#ifdef __ANDROID__
+	presenter.reset();
+#endif
 	if (device && !drawFences.empty())
 	{
 		std::vector<vk::Fence> allFences = vk::uniqueToRaw(drawFences);
@@ -1367,7 +1535,8 @@ void VulkanContext::DoSwapAutomation()
 			cmdBuffer->end();
 			vk::PipelineStageFlags wait_stage = vk::PipelineStageFlagBits::eColorAttachmentOutput;
 			vk::SubmitInfo submitInfo(nullptr, nullptr, cmdBuffer.get(), nullptr);
-			graphicsQueue.submit(submitInfo, nullptr);
+			waitDisplaySubmit();
+            graphicsQueue.submit(submitInfo, nullptr);
 			graphicsQueue.waitIdle();
 
 			vk::ImageSubresource subresource(vk::ImageAspectFlagBits::eColor, 0, 0);
@@ -1463,6 +1632,7 @@ VulkanContext::~VulkanContext() {
 
 bool VulkanContext::GetLastFrame(std::vector<u8>& data, int& width, int& height)
 {
+    waitDisplaySubmit();
 	if (!lastFrameView)
 		return false;
 
@@ -1577,7 +1747,8 @@ bool VulkanContext::GetLastFrame(std::vector<u8>& data, int& width, int& height)
 
 	vk::UniqueFence fence = device->createFenceUnique(vk::FenceCreateInfo());
 	vk::SubmitInfo submitInfo(nullptr, nullptr, commandBuffer.get(), nullptr);
-	graphicsQueue.submit(submitInfo, *fence);
+	waitDisplaySubmit();
+            graphicsQueue.submit(submitInfo, *fence);
 
 	vk::Result res = device->waitForFences(fence.get(), true, UINT64_MAX);
 	if (res != vk::Result::eSuccess)

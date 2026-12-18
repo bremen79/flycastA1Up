@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
 	Created on: Nov 24, 2019
 
@@ -18,6 +19,11 @@
     You should have received a copy of the GNU General Public License
     along with Flycast.  If not, see <https://www.gnu.org/licenses/>.
 */
+#if defined(__ANDROID__) && defined(__arm__)
+// Use the configured block size for heaps above 32 MiB. VMA otherwise
+// takes up to 1/8 of the heap at once on low-memory unified GPUs.
+#define VMA_SMALL_HEAP_MAX_SIZE (32ULL * 1024 * 1024)
+#endif
 #define VMA_IMPLEMENTATION
 #include "vulkan.h"
 #include "vmallocator.h"
@@ -52,6 +58,9 @@ void VMAllocator::Init(vk::PhysicalDevice physicalDevice, vk::Device device, vk:
 	assert(allocator == VK_NULL_HANDLE);
 	const VulkanContext *context = VulkanContext::Instance();
 	VmaAllocatorCreateInfo allocatorInfo = { VMA_ALLOCATOR_CREATE_EXTERNALLY_SYNCHRONIZED_BIT };
+	#if defined(__ANDROID__) && defined(__arm__)
+	allocatorInfo.preferredLargeHeapBlockSize = 4 * 1024 * 1024;
+#endif
 	if (context->SupportsDedicatedAllocation())
 		allocatorInfo.flags |= VMA_ALLOCATOR_CREATE_KHR_DEDICATED_ALLOCATION_BIT;
 	if (context->SupportsBufferDeviceAddress())

@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
  *  Created on: Oct 3, 2019
 
@@ -22,6 +23,7 @@
 #include "shaders.h"
 #include "compiler.h"
 #include "utils.h"
+#include "vulkan_context.h"
 
 static const char VertexShaderSource[] = R"(
 layout (std140, set = 0, binding = 0) uniform VertexShaderUniforms
@@ -394,7 +396,12 @@ void main()
 
 extern const char N2LightShaderSource[] = R"(
 
+#ifdef N2_GROUP_SIZE
+layout (location = 5) in uint stripIndex;
+struct StripUniform
+#else
 layout (std140, set = 1, binding = 2) uniform N2VertexShaderUniforms
+#endif
 {
 	mat4 mvMat;
 	mat4 normalMat;
@@ -405,7 +412,19 @@ layout (std140, set = 1, binding = 2) uniform N2VertexShaderUniforms
 
 	vec2 glossCoef;
 	ivec2 constantColor;
+#ifdef N2_GROUP_SIZE
+#if N2_PAD > 0
+	vec4 padding[N2_PAD];
+#endif
+};
+layout (std140, set = 1, binding = 2) uniform N2VertexShaderUniforms
+{
+	StripUniform strips[N2_GROUP_SIZE];
+};
+#define n2Uniform strips[stripIndex]
+#else
 } n2Uniform;
+#endif
 
 #define PI 3.1415926
 
@@ -443,7 +462,7 @@ struct N2Light
 	float attnAngleB;
 
 	int distAttnMode;	// For spot/point
-	int _pad1;
+	int lightShape;
 	int _pad2;
 	int _pad3;
 };
@@ -461,6 +480,37 @@ layout (std140, set = 1, binding = 3) uniform N2Lights
 	int bumpId1;
 } n2Lights;
 
+#ifdef N2_DIRECTIONAL
+layout(constant_id=7) const int fixedShape = 0;
+void singleLight(int i, bool parallel, bool inverse, vec3 normal, vec3 position, vec3 reflectDir,
+		vec3 base, vec3 offset, inout vec3 diffuse, inout vec3 specular, bool toOffset)
+{
+	vec3 color = n2Lights.lights[i].color.rgb;
+	vec3 dir;
+	if (parallel)
+		dir = normalize(n2Lights.lights[i].direction.xyz);
+	else
+	{
+		vec3 delta = n2Lights.lights[i].position.xyz - position;
+		dir = normalize(delta);
+		float distance = length(delta);
+		if (inverse)
+			distance = 1.0 / distance;
+		color *= clamp(n2Lights.lights[i].attnDistB * distance + n2Lights.lights[i].attnDistA, 0.0, 1.0);
+		float cosAngle = 1.0 - max(0.0, dot(dir, n2Lights.lights[i].direction.xyz));
+		color *= clamp(cosAngle * n2Lights.lights[i].attnAngleB + n2Lights.lights[i].attnAngleA, 0.0, 1.0);
+	}
+	float factor = 2.0 * max(dot(normal, dir), 0.0);
+	diffuse += color * factor * base;
+	factor = 2.0 * clamp(pow(max(dot(dir, reflectDir), 0.0), n2Uniform.glossCoef[0]), 0.0, 1.0);
+	if (toOffset)
+		specular += color * factor * offset;
+	else
+		diffuse += color * factor * offset;
+}
+#define N2_SINGLE(I, D, R, S) singleLight(I, D, R, normal, position, reflectDir, baseCol.rgb, offsetCol.rgb, diffuse, specular, S)
+#endif
+
 void computeColors(inout vec4 baseCol, inout vec4 offsetCol, in int volIdx, in vec3 position, in vec3 normal)
 {
 	if (n2Uniform.constantColor[volIdx] == 1)
@@ -472,6 +522,44 @@ void computeColors(inout vec4 baseCol, inout vec4 offsetCol, in int volIdx, in v
 	vec3 reflectDir = reflect(normalize(position), normal);
 	const float BASE_FACTOR = 2.0;
 
+#ifdef N2_DIRECTIONAL
+	int shape = fixedShape!=0 ? fixedShape : n2Lights.lights[0].lightShape;
+	if (shape == 1)
+	{
+		N2_SINGLE(0, true, false, false);
+		N2_SINGLE(1, true, false, false);
+		N2_SINGLE(2, true, false, false);
+	}
+	else if (shape == 2)
+	{
+		N2_SINGLE(0, true, false, true);
+		N2_SINGLE(1, true, false, true);
+		N2_SINGLE(2, true, false, true);
+		N2_SINGLE(3, true, false, true);
+	}
+	else if (shape >= 3 && shape <= 5)
+	{
+		N2_SINGLE(0, true, false, false);
+		int excluded = (shape==3 || shape==4) ? n2Uniform.polyNumber : 0;
+		if ((excluded & 2) == 0)
+			N2_SINGLE(1, shape != 4, false, true);
+		if (shape == 5)
+		{
+			N2_SINGLE(2, false, true, false);
+		}
+		else
+		{
+			N2_SINGLE(2, true, false, true);
+			if ((excluded & 8) == 0)
+				N2_SINGLE(3, false, true, false);
+			if ((excluded & 16) == 0)
+				N2_SINGLE(4, false, true, true);
+			if ((excluded & 32) == 0)
+				N2_SINGLE(5, false, true, true);
+		}
+	}
+	else
+#endif
 	for (int i = 0; i < n2Lights.lightCount; i++)
 	{
 		vec3 lightDir; // direction to the light
@@ -641,6 +729,15 @@ layout (location = 2) out highp vec3 vtx_uv;
 
 void wDivide(inout vec4 vpos)
 {
+#if DIV_POS_Z == 1
+	// Let Vulkan clip in homogeneous coordinates before the divide. The
+	// native interpolation fragment path reconstructs reciprocal depth.
+	float w = vpos.w;
+	vtx_uv.z = w;
+	vpos = uniformBuffer.ndcMat * vec4(vpos.xy, 1.0, w);
+	vpos.z = w - n2Uniform.projMat[3][2];
+	vpos.w = w;
+#else
 	vpos = vec4(vpos.xy / vpos.w, 1.0 / vpos.w, 1.0);
 	vpos = uniformBuffer.ndcMat * vpos;
 #if pp_Gouraud == 1
@@ -650,6 +747,7 @@ void wDivide(inout vec4 vpos)
 	vtx_uv = vec3(vtx_uv.xy * vpos.z, vpos.z);
 	vpos.w = 1.0;
 	vpos.z = 0.0;
+#endif
 }
 
 void main()
@@ -734,9 +832,19 @@ vk::UniqueShaderModule ShaderManager::compileShader(const VertexShaderParams& pa
 	}
 	else
 	{
+#ifdef __ANDROID__
+		src.addConstant("N2_DIRECTIONAL", 1);
+		if (params.grouped)
+		{
+			const auto alignment = VulkanContext::Instance()->GetUniformBufferAlignment();
+			src.addConstant("N2_GROUP_SIZE", N2BatchSize);
+			src.addConstant("N2_PAD", align(sizeof(N2VertexShaderUniforms), alignment) / 16);
+		}
+#endif
 		src.addConstant("pp_Gouraud", (int)params.gouraud)
 				.addConstant("pp_Texture", (int)params.texture)
 				.addSource(GouraudSource)
+				.addConstant("DIV_POS_Z", (int)params.divPosZ)
 				.addSource(N2LightShaderSource)
 				.addSource(N2VertexShaderSource);
 	}

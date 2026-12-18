@@ -1,3 +1,5 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
+#include "cabinet.h"
 /*
 	Copyright 2023 flyinghead
 
@@ -21,22 +23,18 @@
 
 void CommandPool::Init(size_t chainSize)
 {
+	// Release command buffers before destroying their parent pools on resize.
+	if (commandPools.size() > chainSize)
+		Term();
 	this->chainSize = chainSize;
 	device = VulkanContext::Instance()->GetDevice();
-	if (commandPools.size() > chainSize)
+	while (commandPools.size() < chainSize)
 	{
-		commandPools.resize(chainSize);
-		fences.resize(chainSize);
+		commandPools.push_back(device.createCommandPoolUnique(
+				vk::CommandPoolCreateInfo(vk::CommandPoolCreateFlagBits::eTransient, VulkanContext::Instance()->GetGraphicsQueueFamilyIndex())));
+		fences.push_back(device.createFenceUnique(vk::FenceCreateInfo(vk::FenceCreateFlagBits::eSignaled)));
 	}
-	else
-	{
-		while (commandPools.size() < chainSize)
-		{
-			commandPools.push_back(device.createCommandPoolUnique(
-					vk::CommandPoolCreateInfo(vk::CommandPoolCreateFlagBits::eTransient, VulkanContext::Instance()->GetGraphicsQueueFamilyIndex())));
-			fences.push_back(device.createFenceUnique(vk::FenceCreateInfo(vk::FenceCreateFlagBits::eSignaled)));
-		}
-	}
+	managed.resize(chainSize);
 	freeBuffers.resize(chainSize);
 	inFlightBuffers.resize(chainSize);
 	inFlightObjects.resize(chainSize);
@@ -56,22 +54,45 @@ void CommandPool::Term()
 	inFlightBuffers.clear();
 	fences.clear();
 	commandPools.clear();
+	managed.clear();
+	index = 0;
+	frameStarted = false;
+	lastWasRtt = false;
 }
 
-void CommandPool::BeginFrame()
+void CommandPool::BeginFrame(bool extraRttSlot)
 {
 	if (frameStarted)
 		return;
+	if (extraRttSlot && chainSize == 2)
+		Init(3);
 	frameStarted = true;
 	index = (index + 1) % chainSize;
-	vk::Result res = device.waitForFences(fences[index].get(), true, UINT64_MAX);
-	if (res != vk::Result::eSuccess)
-		WARN_LOG(RENDERER, "CommandPool::BeginFrame: waitForFences failed %d", (int)res);
+	{
+		CAB_TIME(fenceUs);
+		// Always wait for the slot being recycled. The screen drawer has
+		// two images, so also retire the submission two slots back if
+		// neither this submission nor the previous one is an RTT.
+		vk::Fence pending[2] = { *fences[index] };
+		u32 count = 1;
+		if (chainSize == 3 && VulkanContext::Instance()->GetSwapChainSize() < 3 && !extraRttSlot && !lastWasRtt)
+			pending[count++] = *fences[(index + 1) % chainSize];
+		lastWasRtt = extraRttSlot;
+		vk::Result res = device.waitForFences(count, pending, VK_TRUE, UINT64_MAX);
+		if (res != vk::Result::eSuccess)
+			WARN_LOG(RENDERER, "CommandPool::BeginFrame: waitForFences failed %d", (int)res);
+	}
 	std::vector<vk::UniqueCommandBuffer>& inFlightBuf = inFlightBuffers[index];
 	std::vector<vk::UniqueCommandBuffer>& freeBuf = freeBuffers[index];
 	std::move(inFlightBuf.begin(), inFlightBuf.end(), std::back_inserter(freeBuf));
 	inFlightBuf.clear();
-	device.resetCommandPool(*commandPools[index], vk::CommandPoolResetFlagBits::eReleaseResources);
+	auto& slot = managed[index];
+	device.resetCommandPool(*commandPools[index], slot.lanes.empty()
+			? vk::CommandPoolResetFlagBits::eReleaseResources : vk::CommandPoolResetFlags{});
+	// The fence retired every primary that referred to these secondaries.
+	for (size_t i = 0; i < slot.used; ++i)
+		device.resetCommandPool(*slot.lanes[i].pool, {});
+	slot.used = 0;
 	inFlightObjects[index].clear();
 	lastBuffers.clear();
 }
@@ -115,6 +136,20 @@ vk::CommandBuffer CommandPool::Allocate(bool submitLast)
 	}
 	lastBuffers.push_back(submitLast);
 	return *inFlightBuffers[index].back();
+}
+
+vk::CommandBuffer CommandPool::AllocateSecondary()
+{
+	auto& slot = managed[index];
+	if (slot.used == slot.lanes.size())
+	{
+		auto pool = device.createCommandPoolUnique(vk::CommandPoolCreateInfo({},
+				VulkanContext::Instance()->GetGraphicsQueueFamilyIndex()));
+		auto buffer = device.allocateCommandBuffers(vk::CommandBufferAllocateInfo(
+				*pool, vk::CommandBufferLevel::eSecondary, 1)).front();
+		slot.lanes.push_back({std::move(pool), buffer});
+	}
+	return slot.lanes[slot.used++].buffer;
 }
 
 void CommandPool::EndFrameAndWait()
