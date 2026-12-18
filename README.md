@@ -12,6 +12,18 @@ The native Mali renderer runs games at 640 × 480. Choose **Automatically set** 
 
 Supply your own games and BIOS files.
 
+## Button shortcuts
+
+You can use button combinations for emulator actions such as Menu, Pause, Save State and Load State. Each game button takes a single input. You can’t assign several game buttons to one cabinet button.
+
+To use **Live** for Coin and **Live + P1** for the menu, open **Settings → Controls**, select **Map** beside the player 1 controller and choose **Arcade Controls**.
+
+1. Under **System Buttons**, select **Map** beside **Coin** and press **Live**.
+2. Under **Emulator**, select **Map** beside **Menu**. Hold **Live**, press **P1**, then release both buttons.
+3. Leave **Sequential** checked to require Live first, or uncheck it to allow either order. Select **Done** to save.
+
+Pressing **Live** sends Coin immediately, so opening the menu this way can also add a credit.
+
 ## Saves and SD card storage
 
 FlycastA1Up uses a writable SD card for save states, VMU saves, arcade memory, BIOS files and game artwork by default. Settings, controller mappings and performance caches stay on internal storage. Custom paths take precedence. At startup, FlycastA1Up trims internal performance caches to 32 MiB by removing the least recently used entries first.
