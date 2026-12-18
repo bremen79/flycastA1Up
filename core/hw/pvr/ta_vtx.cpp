@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 
 /*
 	TA-VTX handling
@@ -6,9 +7,19 @@
 */
 #include "ta.h"
 #include "ta_ctx.h"
+#include "hw/pvr/shared_geometry.h"
 #include "pvr_mem.h"
 #include "Renderer_if.h"
+#include "rend/TexCache.h"
 #include "cfg/option.h"
+#ifdef FLYCAST_MALI_G52
+#include "rend/mali/pixel_option.h"
+#include "rend/mali/compact_vertex.h"
+#ifdef __ARM_NEON
+#include <arm_neon.h>
+#endif
+mali::CompactStream *mali::activePacketStream = nullptr;
+#endif
 
 #include <algorithm>
 #include <utility>
@@ -314,6 +325,115 @@ case num : {\
 	static Ta_Dma* TACALL ta_poly_data(Ta_Dma* data,Ta_Dma* data_end)
 	{
 		verify(data < data_end);
+		const size_t stripStart = vd_rc.verts.size();
+		u32 peak = 0;
+#if defined(FLYCAST_MALI_G52) && defined(__ARM_NEON)
+		if constexpr ((poly_type == 3 || poly_type == 7) && Red == 0 && Blue == 2)
+		{
+			if (mali::activePacketStream && CurrentList == ListType_Opaque && CurrentPP
+					&& CurrentPP->first == stripStart && CurrentPP->tsp1.full == ~0u)
+			{
+				auto& stream = *mali::activePacketStream;
+				const auto *runStart = data;
+				auto decode = [&](auto direct) -> Ta_Dma * {
+					constexpr bool Raw = decltype(direct)::value;
+					const size_t base = Raw ? (reinterpret_cast<const u8 *>(data) - stream.raw) / sizeof(Ta_Dma) : stream.vertices.size();
+					Ta_Dma *packet = data;
+					do {
+						__builtin_prefetch(packet + std::min<ptrdiff_t>(8, data_end - packet - 1), 0, 0);
+						peak = std::max(peak, packet->data_32[0] << 1);
+						peak = std::max(peak, packet->data_32[1] << 1);
+						peak = std::max(peak, packet->data_32[2] << 1);
+						using Record = std::conditional_t<Raw, mali::PacketColor, mali::CompactVertex>;
+						Record *cv;
+						float z;
+						memcpy(&z, &packet->data_32[2], sizeof z);
+						update_fz(z);
+						if constexpr (Raw) {
+							cv = stream.colors.data() + base + (packet - data);
+						} else {
+							cv = &stream.vertices.emplace_back();
+							memcpy(&cv->x, packet->data_32, 3 * sizeof(float));
+							memcpy(&cv->u, packet->data_32 + 3, 2 * sizeof(float));
+						}
+						if constexpr (poly_type == 7)
+						{
+							const auto *vtx = &reinterpret_cast<TA_VertexParam *>(packet)->vtx7;
+							const u32 b = float_to_satu8(vtx->BaseInt);
+							const u32 s = float_to_satu8(vtx->OffsInt);
+							if constexpr (Raw) {
+								uint32_t baseFace, offsetFace;
+								memcpy(&baseFace, FaceBaseColor, 4);
+								memcpy(&offsetFace, FaceOffsColor, 4);
+								const uint8x8_t face = vreinterpret_u8_u32(vset_lane_u32(offsetFace, vdup_n_u32(baseFace), 1));
+								const uint8x8_t scale = vreinterpret_u8_u32(vset_lane_u32(s * 0x01010101u, vdup_n_u32(b * 0x01010101u), 1));
+								const uint8x8_t rgb = vshrn_n_u16(vmull_u8(face, scale), 8);
+								const uint8x8_t alpha = vreinterpret_u8_u32(vdup_n_u32(0xff000000u));
+								vst1_u8(reinterpret_cast<u8 *>(cv), vbsl_u8(alpha, face, rgb));
+							} else {
+								for (unsigned c = 0; c < 3; ++c) {
+									cv->col[c] = FaceBaseColor[c] * b >> 8;
+									cv->spc[c] = FaceOffsColor[c] * s >> 8;
+								}
+								cv->col[3] = FaceBaseColor[3];
+								cv->spc[3] = FaceOffsColor[3];
+							}
+						}
+						else
+						{
+							const auto& p = reinterpret_cast<TA_VertexParam *>(packet)->vtx3;
+							for (unsigned c = 0; c < 4; ++c) {
+								const unsigned shift = (c == 3 ? 3 : 2 - c) * 8;
+								cv->col[c] = p.BaseCol >> shift;
+								cv->spc[c] = p.OffsCol >> shift;
+							}
+						}
+						if (packet->pcw.EndOfStrip)
+						{
+							if (peak < 0xc0000000u)
+							{
+								// Adjacent strips under one unchanged polygon header
+								// share one descriptor. PCW retains every restart.
+								if constexpr (Raw) {
+									if (data != runStart) {
+										auto& head = (*CurrentPPlist)[CurrentPPlist->size()-2];
+										head.count += u32(packet - data + 1);
+										return packet + 1;
+									}
+								}
+								CurrentPP->first = mali::CompactBit | u32(base);
+								CurrentPP->count = packet - data + 1;
+								stream.used = true;
+								CurrentPP->boundedStrip = true;
+								CurrentPPlist->push_back(*CurrentPP);
+								CurrentPP = &CurrentPPlist->back();
+								CurrentPP->boundedStrip = false;
+								CurrentPP->first = stripStart;
+								CurrentPP->count = 0;
+								TaCmd = ta_main;
+								return packet + 1;
+							}
+							break;
+						}
+					} while (++packet != data_end);
+					// Replay split or unbounded strips through the ordinary decoder.
+					if constexpr (!Raw) stream.vertices.resize(base);
+					return nullptr;
+				};
+				for (;;) {
+					auto end = stream.raw ? decode(std::true_type{}) : decode(std::false_type{});
+					if (!end) break;
+					if (!stream.raw || !CurrentPP->pcw.Gouraud || end == data_end ||
+					    end->pcw.ParaType != ParamType_Vertex_Parameter || end - runStart < 3)
+						return end;
+					data = end;
+					peak = 0;
+				}
+				peak = 0;
+			}
+		}
+#endif
+
 
 					//If SZ64  && 32 bytes
 #define IS_FIST_HALF (poly_size != SZ32 && data == data_end - SZ32)
@@ -324,6 +444,16 @@ case num : {\
 		do
 		{
 			verify(data->pcw.ParaType == ParamType_Vertex_Parameter);
+#if defined(FLYCAST_MALI_G52)
+			// Stream upcoming TA packets into cache while decoding the current strip.
+			if (data_end - data > 12)
+				__builtin_prefetch(data + 12, 0, 0);
+#endif
+			// Sign-free IEEE magnitudes. A conservative finite bound means
+			// the indexer need not walk the expanded vertices a second time.
+			peak = std::max(peak, data->data_32[0] << 1);
+			peak = std::max(peak, data->data_32[1] << 1);
+			peak = std::max(peak, data->data_32[2] << 1);
 			ta_handle_poly<poly_type,0>(data, 0);
 			if (data->pcw.EndOfStrip)
 				goto strip_end;
@@ -345,7 +475,7 @@ case num : {\
 strip_end:
 		TaCmd=ta_main;
 		if (data->pcw.EndOfStrip)
-			EndPolyStrip();
+			EndPolyStrip(CurrentPP->first == stripStart && peak < 0xc0000000u);
 		return data+poly_size;
 	}
 
@@ -504,6 +634,7 @@ strip_end:
 	TAParserTempl();
 
 public:
+	static bool nativeReady() { return TaCmd == ta_main; }
 	static void reset()
 	{
 		TaCmd = ta_main;
@@ -639,14 +770,16 @@ private:
 	}
 
 	//Poly Strip handling
-	static void EndPolyStrip()
+	static void EndPolyStrip(bool bounded = false)
 	{
 		CurrentPP->count = vd_rc.verts.size() - CurrentPP->first;
 
 		if (CurrentPP->count > 0)
 		{
+			CurrentPP->boundedStrip = bounded;
 			CurrentPPlist->push_back(*CurrentPP);
 			CurrentPP = &CurrentPPlist->back();
+			CurrentPP->boundedStrip = false;
 			CurrentPP->first = vd_rc.verts.size();
 			CurrentPP->count = 0;
 		}
@@ -1171,7 +1304,14 @@ static void parseRenderPass(RenderPass& pass, const RenderPass& previousPass, re
 	const bool perPixel = config::RendererType == RenderType::OpenGL_OIT
 			|| config::RendererType == RenderType::DirectX11_OIT
 			|| config::RendererType == RenderType::Vulkan_OIT;
-	const bool mergeTranslucent = config::PerStripSorting || perPixel;
+	bool perStrip = shared_geometry::perStrip();
+#ifdef FLYCAST_MALI_G52
+	// The adaptive planner consumes the same indexed triangles as its fallback.
+	if (settings.platform.isNaomi1() && !config::AutomaticSorting
+			&& (config::ReferencePixelOrder || (config::AdaptivePixelOrder && !ctx.isRTT)))
+		perStrip = false;
+#endif
+	const bool mergeTranslucent = perStrip || perPixel;
 
 	if (config::RenderResolution > 480 && !config::EmulateFramebuffer && config::FixUpscaleBleedingEdge)
 	{
@@ -1192,13 +1332,13 @@ static void parseRenderPass(RenderPass& pass, const RenderPass& previousPass, re
 	pass.sorted_tr_count = previousPass.sorted_tr_count;
 	if (pass.autosort && !perPixel)
 	{
-		if (config::PerStripSorting)
+		if (perStrip)
 			sortPolyParams(ctx.global_param_tr, previousPass.tr_count, pass.tr_count, ctx);
 		else
 			sortTriangles(ctx, pass, previousPass);
 	}
 	// sortTriangles already created the index
-	if (!pass.autosort || perPixel || config::PerStripSorting)
+	if (!pass.autosort || perPixel || perStrip)
 	{
 		if (primRestart)
 			makePrimRestartIndex(ctx.global_param_tr, previousPass.tr_count, pass.tr_count, mergeTranslucent, ctx);
@@ -1280,31 +1420,54 @@ static void ta_parse_vdrc(TA_context* ctx, bool primRestart)
 	vd_ctx = nullptr;
 }
 
+static void finishGeometryPasses(TA_context *ctx, bool primRestart);
+
 static void ta_parse_naomi2(TA_context* ctx, bool primRestart)
 {
-	for (PolyParam& pp : ctx->rend.global_param_op)
+	// Consecutive single-volume strips often use the same texture. Reuse
+	// only an already resolved image, checking for VRAM or custom updates.
+	const bool reuse = shared_geometry::supportsStrips();
+	auto resolve = [&](auto& polys) {
+		PolyParam *last = nullptr;
+		for (auto& pp : polys)
+		{
+			if (pp.pcw.Texture)
+			{
+				if (last && pp.tsp.full == last->tsp.full && pp.tcw.full == last->tcw.full
+						&& last->texture && !last->texture->NeedsUpdate() && !last->texture->IsCustomTextureAvailable())
+					pp.texture = last->texture;
+				else
+					pp.texture = renderer->GetTexture(pp.tsp, pp.tcw, 0);
+			}
+			last = reuse && pp.pcw.Texture && pp.tsp1.full == ~0u ? &pp : nullptr;
+			if (pp.tsp1.full != ~0u)
+				pp.texture1 = renderer->GetTexture(pp.tsp1, pp.tcw1, 1);
+		}
+	};
+	resolve(ctx->rend.global_param_op);
+	resolve(ctx->rend.global_param_pt);
+	resolve(ctx->rend.global_param_tr);
+#ifdef __ANDROID__
+	// A renderer or sorting change can occur after the producer recorded
+	// the frame. Epoch zero expands all pending strips into CPU memory.
+	if (ctx->deferred && (!primRestart || !renderer->supportsCachedRanges()
+			|| (!shared_geometry::perStrip() && elan::recordedPerStrip(*ctx)) || config::RenderResolution != 480))
 	{
-		if (pp.pcw.Texture)
-			pp.texture = renderer->GetTexture(pp.tsp, pp.tcw, 0);
-		if (pp.tsp1.full != (u32)-1)
-			pp.texture1 = renderer->GetTexture(pp.tsp1, pp.tcw1, 1);
+		elan::StripArena fallback;
+		elan::expandGeometry(*ctx, fallback);
 	}
-	for (PolyParam& pp : ctx->rend.global_param_pt)
-	{
-		if (pp.pcw.Texture)
-			pp.texture = renderer->GetTexture(pp.tsp, pp.tcw, 0);
-		if (pp.tsp1.full != (u32)-1)
-			pp.texture1 = renderer->GetTexture(pp.tsp1, pp.tcw1, 1);
-	}
-	for (PolyParam& pp : ctx->rend.global_param_tr)
-	{
-		if (pp.pcw.Texture)
-			pp.texture = renderer->GetTexture(pp.tsp, pp.tcw, 0);
-		if (pp.tsp1.full != (u32)-1)
-			pp.texture1 = renderer->GetTexture(pp.tsp1, pp.tcw1, 1);
-	}
-
+	// Other strips may already have been recorded as cached ranges.
+	if (!ctx->rend.cachedRanges.empty() && (!primRestart || !renderer->supportsCachedRanges()
+			|| config::RenderResolution != 480))
+		ctx->rend.materializeRanges();
+#endif
 	ctx->rend.newRenderPass();
+	if (!ctx->deferred)
+		finishGeometryPasses(ctx, primRestart);
+}
+
+static void finishGeometryPasses(TA_context *ctx, bool primRestart)
+{
 	RenderPass previousPass{};
 
 	for (RenderPass& pass : ctx->rend.render_passes)
@@ -1322,6 +1485,13 @@ static void ta_parse_naomi2(TA_context* ctx, bool primRestart)
 	}
 }
 
+void ta_finish_deferred(TA_context *ctx, elan::StripArena& arena)
+{
+	elan::expandGeometry(*ctx, arena);
+	// Deferred geometry requires the Vulkan renderer with primitive restart.
+	finishGeometryPasses(ctx, true);
+}
+
 void ta_parse(TA_context *ctx, bool primRestart)
 {
 	if (settings.platform.isNaomi2())
@@ -1333,7 +1503,6 @@ void ta_parse(TA_context *ctx, bool primRestart)
 //
 // Naomi 2 stuff
 //
-static PolyParam *n2CurrentPP;
 static ModifierVolumeParam *n2CurrentMVP;
 
 const float identityMat[] {
@@ -1346,64 +1515,67 @@ const float identityMat[] {
 constexpr int IdentityMatIndex = 0;
 constexpr int NoLightIndex = 0;
 
+namespace elan { extern TA_context *captured; }
+
 static void setDefaultMatrices()
 {
-	if (ta_ctx->rend.matrices.empty())
-		ta_ctx->rend.matrices.push_back(*(N2Matrix *)identityMat);
+	if ((elan::captured ? elan::captured : ta_ctx)->rend.matrices.empty())
+		(elan::captured ? elan::captured : ta_ctx)->rend.matrices.push_back(*(N2Matrix *)identityMat);
 }
 
 static void setDefaultLight()
 {
-	if (ta_ctx->rend.lightModels.empty())
-		ta_ctx->rend.lightModels.emplace_back();
+	if ((elan::captured ? elan::captured : ta_ctx)->rend.lightModels.empty())
+		(elan::captured ? elan::captured : ta_ctx)->rend.lightModels.emplace_back();
 }
 
-void ta_add_poly(const PolyParam& pp)
+PolyParam& ta_add_poly(const PolyParam& pp)
 {
-	verify(ta_ctx != nullptr);
+	verify((elan::captured ? elan::captured : ta_ctx) != nullptr);
 	verify(vd_ctx == nullptr);
-	vd_ctx = ta_ctx;
+	vd_ctx = (elan::captured ? elan::captured : ta_ctx);
 	BaseTAParser::startList(pp.pcw.ListType);
 
 	BaseTAParser::CurrentPPlist->push_back(pp);
 	BaseTAParser::CurrentPP = nullptr; // might be invalidated
-	n2CurrentPP = &BaseTAParser::CurrentPPlist->back();
-	n2CurrentPP->first = ta_ctx->rend.verts.size();
-	n2CurrentPP->count = 0;
-	n2CurrentPP->tileclip = BaseTAParser::getTileClip();
+	PolyParam& poly = BaseTAParser::CurrentPPlist->back();
+	poly.first = (elan::captured ? elan::captured : ta_ctx)->rend.verts.size();
+	poly.count = 0;
+	poly.tileclip = BaseTAParser::getTileClip();
 	setDefaultMatrices();
-	if (n2CurrentPP->mvMatrix == -1)
-		n2CurrentPP->mvMatrix = IdentityMatIndex;
-	if (n2CurrentPP->normalMatrix == -1)
-		n2CurrentPP->normalMatrix = IdentityMatIndex;
+	if (poly.mvMatrix == -1)
+		poly.mvMatrix = IdentityMatIndex;
+	if (poly.normalMatrix == -1)
+		poly.normalMatrix = IdentityMatIndex;
 	setDefaultLight();
-	if (n2CurrentPP->lightModel == -1)
-		n2CurrentPP->lightModel = NoLightIndex;
+	if (poly.lightModel == -1)
+		poly.lightModel = NoLightIndex;
 	vd_ctx = nullptr;
+	return poly;
 }
 
 void ta_add_poly(int listType, const ModifierVolumeParam& mvp)
 {
-	verify(ta_ctx != nullptr);
+	verify((elan::captured ? elan::captured : ta_ctx) != nullptr);
 	verify(vd_ctx == nullptr);
-	vd_ctx = ta_ctx;
+	vd_ctx = (elan::captured ? elan::captured : ta_ctx);
 	BaseTAParser::startList(listType);
 
 	switch (BaseTAParser::getCurrentList())
 	{
 	case ListType_Opaque_Modifier_Volume:
-		ta_ctx->rend.global_param_mvo.push_back(mvp);
-		n2CurrentMVP = &ta_ctx->rend.global_param_mvo.back();
+		(elan::captured ? elan::captured : ta_ctx)->rend.global_param_mvo.push_back(mvp);
+		n2CurrentMVP = &(elan::captured ? elan::captured : ta_ctx)->rend.global_param_mvo.back();
 		break;
 	case ListType_Translucent_Modifier_Volume:
-		ta_ctx->rend.global_param_mvo_tr.push_back(mvp);
-		n2CurrentMVP = &ta_ctx->rend.global_param_mvo_tr.back();
+		(elan::captured ? elan::captured : ta_ctx)->rend.global_param_mvo_tr.push_back(mvp);
+		n2CurrentMVP = &(elan::captured ? elan::captured : ta_ctx)->rend.global_param_mvo_tr.back();
 		break;
 	default:
 		die("wrong list type");
 		break;
 	}
-	n2CurrentMVP->first = ta_ctx->rend.modtrig.size();
+	n2CurrentMVP->first = (elan::captured ? elan::captured : ta_ctx)->rend.modtrig.size();
 	n2CurrentMVP->count = 0;
 	setDefaultMatrices();
 	if (n2CurrentMVP->mvMatrix == -1)
@@ -1411,36 +1583,30 @@ void ta_add_poly(int listType, const ModifierVolumeParam& mvp)
 	vd_ctx = nullptr;
 }
 
-void ta_add_vertex(const Vertex& vtx)
-{
-	ta_ctx->rend.verts.push_back(vtx);
-	n2CurrentPP->count++;
-}
-
 void ta_add_triangle(const ModTriangle& tri)
 {
-	ta_ctx->rend.modtrig.push_back(tri);
+	(elan::captured ? elan::captured : ta_ctx)->rend.modtrig.push_back(tri);
 	n2CurrentMVP->count++;
 }
 
 int ta_add_matrix(const float *matrix)
 {
 	setDefaultMatrices();
-	ta_ctx->rend.matrices.push_back(*(N2Matrix *)matrix);
-	return ta_ctx->rend.matrices.size() - 1;
+	(elan::captured ? elan::captured : ta_ctx)->rend.matrices.push_back(*(N2Matrix *)matrix);
+	return (elan::captured ? elan::captured : ta_ctx)->rend.matrices.size() - 1;
 }
 
 int ta_add_light(const N2LightModel& light)
 {
 	setDefaultLight();
-	ta_ctx->rend.lightModels.push_back(light);
-	return ta_ctx->rend.lightModels.size() - 1;
+	(elan::captured ? elan::captured : ta_ctx)->rend.lightModels.push_back(light);
+	return (elan::captured ? elan::captured : ta_ctx)->rend.lightModels.size() - 1;
 }
 
 u32 ta_add_ta_data(u32 *data, u32 size)
 {
 	verify(vd_ctx == nullptr);
-	vd_ctx = ta_ctx;
+	vd_ctx = (elan::captured ? elan::captured : ta_ctx);
 	BaseTAParser::fetchTextures = false;
 
 	Ta_Dma *ta_data = (Ta_Dma *)data;
@@ -1474,7 +1640,7 @@ u32 ta_get_list_type() {
 void ta_set_list_type(u32 listType)
 {
 	verify(vd_ctx == nullptr);
-	vd_ctx = ta_ctx;
+	vd_ctx = (elan::captured ? elan::captured : ta_ctx);
 	BaseTAParser::endList();
 	if (listType != ListType_None)
 		BaseTAParser::startList(listType);
@@ -1571,11 +1737,8 @@ static void vtxdec_init()
 }
 static OnLoad ol_vtxdec(&vtxdec_init);
 
-void FillBGP(TA_context* ctx)
+void fillCapturedBackground(PolyParam *bgpp, Vertex *cv)
 {
-	// Background polygon handling
-	PolyParam *bgpp = &ctx->rend.global_param_op[0];
-	Vertex *cv = &ctx->rend.verts[0];
 
 	//Get the strip base
 	const u32 param_base = PARAM_BASE & 0xF00000;
@@ -1661,6 +1824,11 @@ void FillBGP(TA_context* ctx)
 	}
 }
 
+void FillBGP(TA_context* ctx)
+{
+	fillCapturedBackground(&ctx->rend.global_param_op[0], &ctx->rend.verts[0]);
+}
+
 static void getRegionTileClipping(u32& xmin, u32& xmax, u32& ymin, u32& ymax)
 {
 	xmin = 20;
@@ -1722,3 +1890,20 @@ void rend_context::newRenderPass()
 	getRegionSettings(render_passes.size(), pass);
 	render_passes.push_back(pass);
 }
+
+bool ta_native_ready() { return TAParserTempl<>::nativeReady(); }
+
+#ifdef FLYCAST_MALI_G52
+void mali::parseCompact(TA_context *ctx, CompactStream& stream)
+{
+	stream.clear();
+	if (settings.platform.isNaomi2() || config::RenderResolution != 480)
+		return ta_parse(ctx, true);
+	struct Reset { ~Reset() { mali::activePacketStream = nullptr; } } reset;
+	static_assert(sizeof(Ta_Dma) == 32 && offsetof(Ta_Dma, data_32) == 4);
+	if (!ctx->nextContext && ctx->getTADataBegin())
+		stream.bind(ctx->getTADataBegin(), ctx->getTADataEnd() - ctx->getTADataBegin());
+	mali::activePacketStream = &stream;
+	ta_parse(ctx, true);
+}
+#endif

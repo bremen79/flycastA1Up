@@ -1,3 +1,5 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
+#include "cabinet.h"
 #include "ta_ctx.h"
 #include "spg.h"
 #include "cfg/option.h"
@@ -5,11 +7,24 @@
 #include "serialize.h"
 #include "stdclass.h"
 
+#include <algorithm>
+#include <condition_variable>
 #include <mutex>
 #include <vector>
 
+#ifdef __ANDROID__
+namespace elan {
+void awaitGeometry(TA_context *);
+void drainPrepared(TA_context *);
+}
+#endif
 extern u32 fskip;
-static int RenderCount;
+#ifdef __ANDROID__
+static unsigned skipsRemaining;
+static bool skippedAutomatically;
+#else
+static unsigned RenderCount;
+#endif
 
 TA_context* ta_ctx;
 tad_context ta_tad;
@@ -44,36 +59,92 @@ void SetCurrentTARC(u32 addr)
 }
 
 static TA_context* rqueue;
-static cResetEvent frame_finished;
+static std::mutex queueMutex;
+static std::condition_variable slotAvailable;
+static bool cancelWait;
+
+#ifdef __ANDROID__
+// Only screen draws count toward the skip interval. Later draws may sample an
+// offscreen result or the guest may read it back even when this screen is skipped.
+static bool skipScreen(const TA_context& ctx)
+{
+	if (ctx.rend.isRTT || config::EmulateFramebuffer)
+		return false;
+
+	const unsigned interval = std::clamp(config::SkipFrame.get(), 0, 6);
+	if (skipsRemaining > interval)
+		skipsRemaining = interval;
+	if (skipsRemaining != 0)
+	{
+		--skipsRemaining;
+		return true;
+	}
+
+	// Bound automatic skipping to one missed opportunity. In particular, a
+	// slow pipeline compilation must not let the game run ahead for seconds.
+	const int mode = config::AutoSkipFrame;
+	if (!skippedAutomatically && config::ThreadedRendering && mode != 0)
+	{
+		const bool late = mode == 2 && cabinet::latePresent();
+		// With a free queue the emulation thread can still be behind.
+		// Use the existing four-vblank sample and tolerate display jitter.
+		const bool behind = mode == 2 && interval == 0 && SH4SpeedPercent > 0.f
+				&& SH4SpeedPercent < 97.f;
+		if (late || behind || (rqueue && (mode == 2 || SH4SpeedPercent < 85.f)))
+		{
+			if (late)
+				CAB_ADD(lateSkips, 1);
+			skippedAutomatically = true;
+			return true;
+		}
+	}
+	skippedAutomatically = false;
+	skipsRemaining = interval;
+	return false;
+}
+#endif
 
 bool QueueRender(TA_context* ctx)
 {
 	verify(ctx != 0);
 	
+	std::unique_lock<std::mutex> lock(queueMutex);
 	bool skipFrame = !rend_is_enabled();
 	if (!skipFrame)
 	{
-		RenderCount++;
-		if (RenderCount % (config::SkipFrame + 1) != 0)
-			skipFrame = true;
-		else if (config::ThreadedRendering && rqueue != nullptr
-				&& (config::AutoSkipFrame == 0 || (config::AutoSkipFrame == 1 && SH4FastEnough)))
-			// The previous render hasn't completed yet so we wait.
-			// If autoskipframe is enabled (normal level), we only do so if the CPU is running
-			// fast enough over the last frames
-			frame_finished.Wait();
+#ifdef __ANDROID__
+		skipFrame = skipScreen(*ctx);
+		const bool waitForSlot = !skipFrame;
+#else
+		skipFrame = ++RenderCount % (config::SkipFrame + 1) != 0;
+		const bool waitForSlot = !skipFrame
+				&& (config::AutoSkipFrame == 0 || (config::AutoSkipFrame == 1 && SH4SpeedPercent >= 85.f));
+#endif
+		if (waitForSlot && config::ThreadedRendering && rqueue != nullptr)
+		{
+			CAB_TIME(waitUs);
+#ifdef __ANDROID__
+			cabinet::Timer detail{cabinet::queueUs};
+#endif
+			slotAvailable.wait(lock, [] { return !rqueue || cancelWait; });
+			cancelWait = false;
+		}
 	}
 
 	if (skipFrame || rqueue)
 	{
+		lock.unlock();
 		tactx_Recycle(ctx);
 		if (rend_is_enabled())
+		{
+			CAB_ADD(skipped, 1);
 			fskip++;
+		}
 		return false;
 	}
 	// disable net rollbacks until the render thread has processed the frame
 	rend_disable_rollback();
-	frame_finished.Reset();
+	cancelWait = false;
 	verify(rqueue == nullptr);
 	rqueue = ctx;
 
@@ -83,21 +154,35 @@ bool QueueRender(TA_context* ctx)
 
 TA_context* DequeueRender()
 {
+	std::lock_guard<std::mutex> lock(queueMutex);
 	if (rqueue != nullptr)
 		FrameCount++;
 
 	return rqueue;
 }
 
-void FinishRender(TA_context* ctx)
+void ReleaseRenderSlot(TA_context *ctx)
 {
-	if (ctx != nullptr)
 	{
+		std::lock_guard<std::mutex> lock(queueMutex);
 		verify(rqueue == ctx);
 		rqueue = nullptr;
-		tactx_Recycle(ctx);
 	}
-	frame_finished.Set();
+	slotAvailable.notify_one();
+}
+
+void FinishRender(TA_context *ctx, bool slotReleased)
+{
+	if (ctx == nullptr)
+	{
+		std::lock_guard<std::mutex> lock(queueMutex);
+		cancelWait = true;
+		slotAvailable.notify_one();
+		return;
+	}
+	if (!slotReleased)
+		ReleaseRenderSlot(ctx);
+	tactx_Recycle(ctx);
 }
 
 static std::mutex mtx_pool;
@@ -126,6 +211,10 @@ TA_context *tactx_Alloc()
 
 static void tactx_Recycle(TA_context* ctx)
 {
+#ifdef __ANDROID__
+	elan::awaitGeometry(ctx);
+	elan::drainPrepared(ctx);
+#endif
 	if (ctx->nextContext != nullptr)
 		tactx_Recycle(ctx->nextContext);
 	Lock _(mtx_pool);
@@ -193,6 +282,10 @@ TA_context *tactx_Pop(u32 addr)
 
 void tactx_Term()
 {
+#ifdef __ANDROID__
+	skipsRemaining = 0;
+	skippedAutomatically = false;
+#endif
 	if (ta_ctx != nullptr)
 		SetCurrentTARC(TACTX_NONE);
 

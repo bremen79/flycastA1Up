@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 #include "spg.h"
 #include "hw/holly/holly_intc.h"
 #include "hw/holly/sb.h"
@@ -34,7 +35,7 @@ int vblank_schid;
 static std::array<double, 4> real_times;
 static std::array<u64, 4> cpu_cycles;
 static u32 cpu_time_idx;
-bool SH4FastEnough;
+float SH4SpeedPercent;
 u32 fskip;
 
 static u32 lightgun_line = 0xffff;
@@ -170,11 +171,10 @@ static int spg_line_sched(int tag, int cycles, int jitter, void *arg)
 			{
 				u32 cycle_span = (u32)(sh4_sched_now64() - cpu_cycles[cpu_time_idx]);
 				u64 time_span = now - real_times[cpu_time_idx];
-				float cpu_speed = ((float)cycle_span / time_span) / (SH4_MAIN_CLOCK / 100000);
-				SH4FastEnough = cpu_speed >= 85.f;
+				SH4SpeedPercent = time_span ? (float)cycle_span / time_span / (SH4_MAIN_CLOCK / 100000) : 100.f;
 			}
 			else {
-				SH4FastEnough = false;
+				SH4SpeedPercent = 0.f;
 			}
 			cpu_cycles[cpu_time_idx] = sh4_sched_now64();
 			real_times[cpu_time_idx] = now;
@@ -281,7 +281,7 @@ void spg_Reset(bool hard)
 {
 	CalculateSync();
 
-	SH4FastEnough = false;
+	SH4SpeedPercent = 0.f;
 	cpu_time_idx = 0;
 	cpu_cycles.fill(0);
 	real_times.fill(0.0);

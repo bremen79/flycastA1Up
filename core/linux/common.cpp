@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 #include "types.h"
 
 #if defined(__unix__) || defined(__APPLE__) || defined(__SWITCH__) || defined(__HAIKU__)
@@ -40,8 +41,15 @@ static struct sigaction next_segv_handler;
 static struct sigaction next_bus_handler;
 #endif
 
+#ifdef __ANDROID__
+namespace elan { bool stripWrite(void *); }
+#endif
 void fault_handler(int sn, siginfo_t * si, void *segfault_ctx)
 {
+#ifdef __ANDROID__
+	if (elan::stripWrite(si->si_addr))
+		return;
+#endif
 	// Ram watcher for net rollback
 	if (memwatch::writeAccess(si->si_addr))
 		return;

@@ -1,3 +1,5 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
+namespace elan { void finishChain(int reason); }
 #include "ta.h"
 #include "ta_ctx.h"
 #include "hw/holly/holly_intc.h"
@@ -505,6 +507,8 @@ static void markObjectListBlocks(int renderPass)
 
 void ta_vtx_ListInit(bool continuation)
 {
+	if (settings.platform.isNaomi2())
+		elan::finishChain(2);
 	if (!continuation)
 		taRenderPass = 0;
 	else
@@ -521,10 +525,11 @@ void ta_vtx_ListInit(bool continuation)
 
 void ta_vtx_SoftReset()
 {
+ // Only ta_cur_state is reset. Raw TA entry points still join pending work.
 	ta_cur_state = TAS_NS;
 }
 
-static void DYNACALL ta_thd_data32_i(const simd256_t *data)
+static inline void DYNACALL ta_thd_data32_i(const simd256_t *data)
 {
 	if (ta_ctx == NULL)
 	{
@@ -546,7 +551,7 @@ static void DYNACALL ta_thd_data32_i(const simd256_t *data)
 	// Copy the TA data
 	*dst = *data;
 
-	ta_tad.thd_data += 32;
+	ta_tad.thd_data = reinterpret_cast<u8 *>(dst) + sizeof(*dst);
 
 	//process TA state
 	u32 state_in = (ta_cur_state << 8) | (pcw.ParaType << 5) | ((pcw.obj_ctrl >> 2) & 31);
@@ -566,13 +571,27 @@ static void DYNACALL ta_thd_data32_i(const simd256_t *data)
 	}
 }
 
+// Non-ELAN area 4 handler, selected when the store queue is mapped.
+// Keep YUV and VRAM writes on the normal address decoding path.
+void DYNACALL ta_storeQueueNoElan(u32 dest, Sh4Context *ctx)
+{
+	if (likely((dest & 0x01800000) == 0))
+		ta_thd_data32_i(reinterpret_cast<const simd256_t *>(&ctx->sq_buffer[(dest >> 5) & 1]));
+	else
+		TAWriteSQ(dest, ctx->sq_buffer);
+}
+
 void DYNACALL ta_vtx_data32(const SQBuffer *data)
 {
+	if (settings.platform.isNaomi2())
+		elan::finishChain(2);
 	ta_thd_data32_i((const simd256_t *)data);
 }
 
 void ta_vtx_data(const SQBuffer *data, u32 size)
 {
+	if (settings.platform.isNaomi2())
+		elan::finishChain(2);
 	while (size >= 4)
 	{
 		ta_thd_data32_i((simd256_t *)data);

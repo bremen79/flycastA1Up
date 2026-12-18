@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
 	 This file is part of reicast.
 
@@ -24,9 +25,10 @@
 // (the sorted list shares vertices between triangles, so copying would corrupt neighbors).
 void setFirstProvokingVertex(rend_context& rendContext)
 {
-	auto setProvokingVertex = [&rendContext](const std::vector<PolyParam>& list) {
-		for (const PolyParam& pp : list)
+	auto setProvokingVertex = [&rendContext](const std::vector<PolyParam>& list, size_t first = 0, size_t end = SIZE_MAX) {
+		for (size_t j = first; j < std::min(end, list.size()); ++j)
 		{
+			const PolyParam& pp = list[j];
 			if (pp.pcw.Gouraud)
 				continue;
 			for (u32 i = 0; i + 2 < pp.count; i++)
@@ -64,6 +66,14 @@ void setFirstProvokingVertex(rend_context& rendContext)
 	}
 	else
 	{
+		// A frame may alternate between presorted strips and triangle lists.
+		u32 start = 0;
+		for (const auto& pass : rendContext.render_passes)
+		{
+			if (!pass.autosort)
+				setProvokingVertex(rendContext.global_param_tr, start, pass.tr_count);
+			start = pass.tr_count;
+		}
 		// Sorted triangles share vertices (tri0=(P0,P1,P2), tri1=(P2,P1,P3)), and
 		// they're processed in depth order, so copying colors can overwrite a
 		// source before it's read. Each triangle owns its 3 index slots though:

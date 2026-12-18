@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 #pragma once
 #include "types.h"
 #include "ta_ctx.h"
@@ -65,6 +66,9 @@ struct Renderer
 	virtual void Term() = 0;
 
 	virtual void Process(TA_context *ctx) = 0;
+#ifdef __ANDROID__
+	virtual bool supportsCachedRanges() const { return false; }
+#endif
 	virtual bool Render() = 0;
 	virtual void RenderFramebuffer(const FramebufferInfo& info) = 0;
 	virtual bool RenderLastFrame() { return false; }
@@ -74,6 +78,9 @@ struct Renderer
 	// Otherwise either width or height will be used as the maximum width or height respectively.
 	virtual bool GetLastFrame(std::vector<u8>& data, int& width, int& height) { return false; }
 
+#ifdef __ANDROID__
+	virtual void warmGamePipelines() {}
+#endif
 	virtual bool Present() { return true; }
 
 	virtual BaseTextureCacheData *GetTexture(TSP tsp, TCW tcw, int area = 0) { return nullptr; }

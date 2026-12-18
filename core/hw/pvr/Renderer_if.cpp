@@ -1,8 +1,18 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
+namespace elan { void finishChain(int reason); }
+#include "cabinet.h"
 #include "Renderer_if.h"
 #include "spg.h"
+namespace elan {
+void awaitGeometry(TA_context *);
+bool captureScreen(TA_context *);
+void readBackground();
+void submitScreen(TA_context *);
+}
 #include "rend/texconv.h"
 #include "rend/transform_matrix.h"
 #include "cfg/option.h"
+#include "hw/pvr/shared_geometry.h"
 #include "emulator.h"
 #include "serialize.h"
 #include "hw/holly/holly_intc.h"
@@ -107,6 +117,7 @@ public:
 				{
 					if (type == Stop)
 						return;
+					CAB_TIME(waitUs);
 					dequeueEvent.Wait();
 				}
 			} while (dupe);
@@ -204,6 +215,7 @@ private:
 		if (taContext == nullptr)
 			return;
 
+		elan::awaitGeometry(taContext);
 		// tile clipping is used to calculate framebuffer size in RTT below
 		setTileClipping(taContext->rend);
 		int width, height;
@@ -219,6 +231,8 @@ private:
 		{
 			FC_PROFILE_SCOPE_NAMED("Renderer::Process");
 			try {
+				CAB_TIME(processUs);
+				CAB_ADD(processed, 1);
 				renderer->Process(taContext);
 			} catch (...) {
 				renderEnd.Set();
@@ -228,29 +242,42 @@ private:
 			}
 		}
 
-		if (renderToScreen)
-			// If rendering to texture or in full framebuffer emulation, continue locking until the frame is rendered
-			renderEnd.Set();
+		// Vulkan has resolved textures, including the GPU-only texture target.
+		// Keep this context alive while the guest prepares one pending submission.
+		bool slotReleased = false;
+#ifdef __ANDROID__
+		slotReleased = ((renderToScreen && settings.platform.isNaomi2()) || taContext->gpuOnlyTargetReady)
+				&& shared_geometry::supportsStrips()
+				&& (!config::RenderToTextureBuffer || (renderToScreen && shared_geometry::ordered()))
+				&& config::ThreadedRendering
+				&& !settings.network.online && !config::GGPOEnable;
+#endif
 		rend_allow_rollback();
+		if (slotReleased)
+			ReleaseRenderSlot(taContext);
+		if (renderToScreen || slotReleased)
+			renderEnd.Set();
 		{
 			FC_PROFILE_SCOPE_NAMED("Renderer::Render");
 			try {
+				CAB_TIME(drawUs);
+				CAB_ADD(drawn, 1);
 				renderer->Render();
 			} catch (...) {
-				if (!renderToScreen)
+				if (!renderToScreen && !slotReleased)
 					renderEnd.Set();
-				FinishRender(taContext);
+				FinishRender(taContext, slotReleased);
 				throw;
 			}
 		}
 
-		if (!renderToScreen)
+		if (!renderToScreen && !slotReleased)
 			renderEnd.Set();
-		else if (config::DelayFrameSwapping && fb_w_cur == FB_R_SOF1)
+		else if (renderToScreen && config::DelayFrameSwapping && fb_w_cur == FB_R_SOF1)
 			present();
 
 		//clear up & free data ..
-		FinishRender(taContext);
+		FinishRender(taContext, slotReleased);
 	}
 
 	void renderFramebuffer(const FramebufferInfo& config)
@@ -420,6 +447,9 @@ private:
 static SwapIntervalDetector swapIntervalDetector;
 
 
+#ifdef FLYCAST_MALI_G52
+Renderer *rend_mali();
+#endif
 Renderer* rend_GLES2();
 Renderer* rend_GL4();
 Renderer* rend_norend();
@@ -431,7 +461,9 @@ Renderer* rend_OITDirectX11();
 
 static void rend_create_renderer()
 {
-#ifdef NO_REND
+#if defined(FLYCAST_MALI_G52)
+	renderer = rend_mali();
+#elif defined(NO_REND)
 	renderer	 = rend_norend();
 #else
 	switch (config::RendererType)
@@ -528,6 +560,15 @@ void rend_start_render()
 	TA_context *ctx = nullptr;
 	u32 addresses[MAX_PASSES];
 	int count = getTAContextAddresses(addresses);
+	bool concurrent = false;
+	if (count == 1 && ta_ctx && addresses[0] == ta_ctx->Address
+			&& !(FB_W_SOF1 & 0x1000000) && TA_GLOB_TILE_CLIP.tile_x_num == 19
+			&& TA_GLOB_TILE_CLIP.tile_y_num == 14)
+	{
+		concurrent = elan::captureScreen(ta_ctx);
+	}
+	if (!concurrent)
+		elan::finishChain(1);
 	if (count > 0)
 	{
 		ctx = tactx_Pop(addresses[0]);
@@ -549,12 +590,17 @@ void rend_start_render()
 	else
 		INFO_LOG(PVR, "rend_start_render: No context not found");
 
+	if (concurrent && !ctx)
+		elan::finishChain(1);
 	scheduleRenderDone(ctx);
 
 	if (ctx == nullptr)
 		return;
 
-	FillBGP(ctx);
+	if (concurrent)
+		elan::readBackground();
+	else
+		FillBGP(ctx);
 
 	ctx->rend.isRTT = (FB_W_SOF1 & 0x1000000) != 0;
 	ctx->rend.fb_W_SOF1 = FB_W_SOF1;
@@ -591,12 +637,26 @@ void rend_start_render()
 			ctx->rend.swapInterval = 1;
 	}
 
+	const bool presentNow = !config::DelayFrameSwapping && !ctx->rend.isRTT && !config::EmulateFramebuffer;
+	if (concurrent)
+		elan::submitScreen(ctx);
 	if (QueueRender(ctx))
 	{
+#ifdef FLYCAST_MALI_G52
+		// Cancellation can leave a completion signalled. Once the previous
+		// slot has retired, arm a fresh wait before publishing this draw.
+		// A guest writing text after RENDER_DONE must see the VRAM copy.
+		if (config::EmulateFramebuffer && config::ThreadedRendering)
+			renderEnd.Reset();
+#endif
+#ifdef __ANDROID__
+		if (!concurrent)
+			elan::submitDynamic(ctx);
+#endif
 		palette_update();
 		pend_rend = true;
 		pvrQueue.enqueue(PvrMessageQueue::Render);
-		if (!config::DelayFrameSwapping && !ctx->rend.isRTT && !config::EmulateFramebuffer)
+		if (presentNow)
 			pvrQueue.enqueue(PvrMessageQueue::Present);
 	}
 }
@@ -616,7 +676,13 @@ int rend_end_render(int tag, int cycles, int jitter, void *arg)
 		asic_RaiseInterrupt(holly_RENDER_DONE_vd);
 	}
 	if (pend_rend && config::ThreadedRendering)
+	{
+		CAB_TIME(waitUs);
+#ifdef __ANDROID__
+		cabinet::Timer detail{cabinet::endUs};
+#endif
 		renderEnd.Wait();
+	}
 
 	return 0;
 }

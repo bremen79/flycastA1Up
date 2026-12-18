@@ -1,7 +1,8 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 #pragma once
 #include "ta_ctx.h"
 
-extern bool SH4FastEnough;
+extern float SH4SpeedPercent;
 
 bool spg_Init();
 void spg_Term();

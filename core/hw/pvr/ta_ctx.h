@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 #pragma once
 #include "types.h"
 #include "ta_structs.h"
@@ -6,7 +7,12 @@
 #include <glm/glm.hpp>
 
 #include <algorithm>
+#include <cstring>
+#include <memory>
+#include <type_traits>
 #include <vector>
+
+namespace elan { struct GeometryBatch; }
 
 class BaseTextureCacheData;
 struct N2LightModel;
@@ -30,6 +36,14 @@ struct Vertex
 	// Naomi2 normal
 	float nx,ny,nz;
 };
+
+namespace elan {
+struct StripRange
+{
+	u32 first = 0, count = 0;
+	u32 firstIndex = ~0u; // Linear unless the strip has local indices.
+};
+}
 
 struct PolyParam
 {
@@ -56,8 +70,20 @@ struct PolyParam
 	bool envMapping[2];
 	bool constantColor[2];
 
+	// Per-polygon metadata follows the material through translucent sorting.
+	elan::StripRange resident;
+	float clipPlane = 0;
+	bool linearStrip = false;
+	bool localTriangles = false;
+	bool boundedStrip = false;
+
 	void init()
 	{
+		resident = {};
+		clipPlane = 0;
+		linearStrip = false;
+		localTriangles = false;
+		boundedStrip = false;
 		first = 0;
 		count = 0;
 		texture = nullptr;
@@ -242,6 +268,29 @@ struct Rect
 	}
 };
 
+#ifdef __ANDROID__
+// Keep logical vertex numbers intact when a range will be supplied directly
+// by the cache. Ordinary value initialization still zeroes a Vertex. Relocate
+// storage as bytes so growing the vector never reads an unwritten float.
+template<typename T>
+struct VertexAllocator : std::allocator<T>
+{
+	static_assert(std::is_trivially_copyable_v<T>);
+	template<typename U> struct rebind { using other = VertexAllocator<U>; };
+	inline static const T placeholder{};
+
+	void construct(T *dst, const T& value)
+	{
+		::new (static_cast<void *>(dst)) T;
+		if (&value != &placeholder)
+			std::memcpy(dst, &value, sizeof(T));
+	}
+};
+using VertexList = std::vector<Vertex, VertexAllocator<Vertex>>;
+#else
+using VertexList = std::vector<Vertex>;
+#endif
+
 struct rend_context
 {
 	f32 fZ_max;
@@ -263,7 +312,28 @@ struct rend_context
 	RGBAColor fog_clamp_min;
 	RGBAColor fog_clamp_max;
 
-	std::vector<Vertex> verts;
+	VertexList verts;
+#ifdef __ANDROID__
+	struct CachedRange
+	{
+		u32 first;
+		std::shared_ptr<const VertexList> vertices;
+	};
+	std::vector<CachedRange> cachedRanges;
+
+	void appendCachedRange(const std::shared_ptr<VertexList>& range)
+	{
+		cachedRanges.push_back({ static_cast<u32>(verts.size()), range });
+		verts.resize(verts.size() + range->size(), VertexAllocator<Vertex>::placeholder);
+	}
+
+	void materializeRanges()
+	{
+		for (const auto& range : cachedRanges)
+			std::memcpy(verts.data() + range.first, range.vertices->data(), range.vertices->size() * sizeof(Vertex));
+		cachedRanges.clear();
+	}
+#endif
 	std::vector<u32> idx;
 	std::vector<ModTriangle> modtrig;
 	std::vector<ModifierVolumeParam> global_param_mvo;
@@ -274,6 +344,10 @@ struct rend_context
 	std::vector<PolyParam> global_param_tr;
 	std::vector<RenderPass> render_passes;
 	std::vector<SortedTriangle> sortedTriangles;
+
+	// Screen positions for this pass's translucent vertices, in vertex order.
+	u32 projectedFirst = 0;
+	std::vector<glm::vec2> projected;
 
 	std::vector<N2Matrix> matrices;
 	std::vector<N2LightModel> lightModels;
@@ -289,10 +363,14 @@ struct rend_context
 		global_param_mvo_tr.clear();
 		render_passes.clear();
 		sortedTriangles.clear();
+		projected.clear();
 
 		// Reserve space for background poly
 		global_param_op.emplace_back();
 		global_param_op.back().init();
+#ifdef __ANDROID__
+		cachedRanges.clear();
+#endif
 		verts.resize(4);
 
 		fZ_max = 1.0f;
@@ -316,6 +394,9 @@ struct TA_context
 	rend_context rend;
 
 	TA_context *nextContext = nullptr;
+	std::shared_ptr<elan::GeometryBatch> geometry;
+	bool deferred = false;
+	bool gpuOnlyTargetReady = false;
 	/*
 		Dreamcast games use up to 20k vtx, 30k idx, 1k (in total) parameters.
 		at 30 fps, thats 600kvtx (900 stripped)
@@ -365,6 +446,8 @@ struct TA_context
 	{
 		verify(tad.End() - tad.thd_root <= (ptrdiff_t)TA_DATA_SIZE);
 		tad.Clear();
+		deferred = false;
+		gpuOnlyTargetReady = false;
 		nextContext = nullptr;
 		rend.Clear();
 	}
@@ -394,16 +477,16 @@ TA_context *tactx_Alloc();
 void SetCurrentTARC(u32 addr);
 bool QueueRender(TA_context* ctx);
 TA_context* DequeueRender();
-void FinishRender(TA_context* ctx);
+void ReleaseRenderSlot(TA_context *ctx);
+void FinishRender(TA_context *ctx, bool slotReleased = false);
 
 //must be moved to proper header
 void FillBGP(TA_context* ctx);
 void SerializeTAContext(Serializer& ser);
 void DeserializeTAContext(Deserializer& deser);
 
-void ta_add_poly(const PolyParam& pp);
+PolyParam& ta_add_poly(const PolyParam& pp);
 void ta_add_poly(int listType, const ModifierVolumeParam& mvp);
-void ta_add_vertex(const Vertex& vtx);
 void ta_add_triangle(const ModTriangle& tri);
 int ta_add_matrix(const float *matrix);
 int ta_add_light(const N2LightModel& light);
@@ -414,6 +497,47 @@ void ta_set_tileclip(u32 tileclip);
 u32 ta_get_list_type();
 void ta_set_list_type(u32 listType);
 void ta_parse_reset();
+namespace elan {
+struct StripArena {
+#ifdef __ANDROID__
+	// Leave room for recurring strips as the visible set changes. Rotating
+	// this buffer invalidates all resident ranges, including unchanged ones.
+#ifdef FLYCAST_MALI_G52
+	static constexpr u32 capacity = 24 * 1024 * 1024 / sizeof(Vertex);
+#else
+	static constexpr u32 capacity = 9 * 1024 * 1024 / sizeof(Vertex);
+#endif
+#else
+	static constexpr u32 capacity = 6 * 1024 * 1024 / sizeof(Vertex);
+#endif
+	u64 epoch = 0;
+	u32 used = 0;
+	VertexList upload;
+	u32 indicesUsed = 0;
+	std::vector<u16> indices;
+#ifdef __ANDROID__
+	StripRange appendStrip(const VertexList& vertices);
+
+	// Keep intersections near their source strip. Only the slot whose Vulkan
+	// fence has retired may be rewritten, including after an RTT submission.
+	static constexpr u32 slots = 3;
+	static constexpr u32 indicesPerSlot = 65536;
+	static constexpr u32 verticesPerSlot = 8192;
+	struct Update { u32 first, count; };
+	u32 slot = slots;
+	u64 serial = 0;
+	std::vector<Update> updates;
+	VertexList intersections;
+	std::vector<u16> clipIndices;
+#endif
+};
+#ifdef __ANDROID__
+bool recordedPerStrip(const TA_context& ctx);
+void submitDynamic(TA_context *ctx);
+#endif
+void expandGeometry(TA_context& ctx, StripArena& arena);
+}
+void ta_finish_deferred(TA_context *ctx, elan::StripArena& arena);
 void getRegionTileAddrAndSize(u32& address, u32& size);
 void setTileClipping(rend_context& ctx);
 

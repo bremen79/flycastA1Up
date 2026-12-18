@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 #include "pvr_regs.h"
 #include "pvr_mem.h"
 #include "Renderer_if.h"
@@ -228,8 +229,10 @@ void pvr_WriteReg(u32 paddr,u32 data)
 
 void Regs_Reset(bool hard)
 {
-	if (hard)
+	if (hard) {
 		memset(&pvr_regs[0], 0, sizeof(pvr_regs));
+		rend_updateFogTable();
+	}
 	ID_Reg              = 0x17FD11DB;
 	REVISION            = 0x00000011;
 	SOFTRESET           = 0x00000007;

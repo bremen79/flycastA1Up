@@ -1,3 +1,5 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
+namespace elan { void finishChain(int reason); }
 /*
 	Copyright 2021 flyinghead
 
@@ -37,6 +39,7 @@ namespace pvr
 
 void reset(bool hard)
 {
+ elan::finishChain(2);
 	Regs_Reset(hard);
 	spg_Reset(hard);
 	if (hard)
@@ -59,6 +62,7 @@ void init()
 
 void term()
 {
+ elan::finishChain(2);
 	tactx_Term();
 	spg_Term();
 	elan::term();
@@ -66,6 +70,7 @@ void term()
 
 void serialize(Serializer& ser)
 {
+ elan::finishChain(2);
 	YUV_serialize(ser);
 
 	ser << pvr_regs;
@@ -86,6 +91,7 @@ void serialize(Serializer& ser)
 
 void deserialize(Deserializer& deser)
 {
+ elan::finishChain(2);
 	YUV_deserialize(deser);
 
 	deser >> pvr_regs;

@@ -1,3 +1,5 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
+#include "cabinet.h"
 /*
 	Copyright 2022 flyinghead
 
@@ -17,8 +19,16 @@
     along with Flycast.  If not, see <https://www.gnu.org/licenses/>.
  */
 #include "ta_ctx.h"
+#include "hw/pvr/shared_geometry.h"
 #include "pvr_mem.h"
+#include "cfg/option.h"
+#include "strip_depth.h"
+#ifdef FLYCAST_MALI_G52
+#include "rend/mali/compact_vertex.h"
+#endif
 #include <algorithm>
+#include <limits>
+#include <cstring>
 #include <glm/glm.hpp>
 #include <glm/gtc/type_ptr.hpp>
 
@@ -35,32 +45,82 @@ static bool is_vertex_inf(const Vertex& vtx)
 
 struct IndexTrig
 {
-	IndexTrig() = default;
-	IndexTrig(u32 pid, u32 v0, u32 v1, u32 v2) : pid(pid), z(0) {
-		vid[0] = v0;
-		vid[1] = v1;
-		vid[2] = v2;
-	}
+	// Each strip triangle uses three consecutive vertices. Only the order
+	// of the first two varies. ARM32 vertex indices leave the high bit free.
+	static constexpr u32 Reversed = 1u << 31;
 
-	u32 vid[3];
+	IndexTrig() = default;
+	IndexTrig(u32 pid, u32 last, bool reversed)
+		: lastAndWinding(last | (reversed ? Reversed : 0)), pid(pid), z(0) {}
+
+	u32 lastAndWinding;
 	u32 pid;
 	f32 z;
 };
-
-static float minZ(const Vertex *v, const u32 *mod)
-{
-	return std::min(std::min(v[mod[0]].z, v[mod[1]].z), v[mod[2]].z);
-}
+static_assert(sizeof(IndexTrig) == 12);
 
 static bool operator<(const IndexTrig& left, const IndexTrig& right)
 {
 	return left.z < right.z;
 }
 
-static float getProjectedZ(const Vertex *v, const float *mat)
+static float getProjectedZ(const Vertex *v, const float *mat, const float *proj, glm::vec2 *screen)
 {
-	// -1 / z
-	return -1 / (mat[2] * v->x + mat[1 * 4 + 2] * v->y + mat[2 * 4 + 2] * v->z + mat[3 * 4 + 2]);
+	const float z = mat[2] * v->x + mat[6] * v->y + mat[10] * v->z + mat[14];
+	const float inv = -1.f / z;
+	if (screen)
+	{
+		const float x = mat[0] * v->x + mat[4] * v->y + mat[8] * v->z + mat[12];
+		const float y = mat[1] * v->x + mat[5] * v->y + mat[9] * v->z + mat[13];
+		*screen = z < -0.001f ? glm::vec2(proj[0] * x * inv - proj[8], proj[5] * y * inv - proj[9])
+				: glm::vec2(1.e9f);
+	}
+	return inv;
+}
+
+// The common case is finite, nonnegative depth. Its IEEE 754 bit pattern
+// sorts in numeric order. Keep equal-depth items in submission order.
+template<typename Item>
+static void sortDepth(std::vector<Item>& list, size_t radixThreshold = 1024)
+{
+	if (list.size() < radixThreshold || !std::numeric_limits<float>::is_iec559)
+		return std::stable_sort(list.begin(), list.end());
+
+	auto key = [](const Item& item) {
+		u32 bits;
+		memcpy(&bits, &item.z, sizeof(bits));
+		return bits;
+	};
+	u32 counts[4][256] = {};
+	u32 varying = 0;
+	const u32 first = key(list.front());
+	for (const auto& tri : list)
+	{
+		const u32 bits = key(tri);
+		if (bits >= 0x7f800000u)
+			return std::stable_sort(list.begin(), list.end());
+		varying |= bits ^ first;
+		for (unsigned byte = 0; byte < 4; ++byte)
+			++counts[byte][(bits >> (8 * byte)) & 255];
+	}
+	static thread_local std::vector<Item> scratch;
+	for (unsigned byte = 0; byte < 4; ++byte)
+	{
+		const unsigned shift = byte * 8;
+		if (((varying >> shift) & 255) == 0)
+			continue;
+		u32 offset = 0;
+		for (u32& count : counts[byte])
+		{
+			const u32 size = count;
+			count = offset;
+			offset += size;
+		}
+		scratch.resize(list.size());
+		for (const auto& tri : list)
+			scratch[counts[byte][(key(tri) >> shift) & 255]++] = tri;
+		list.swap(scratch);
+	}
 }
 
 void sortTriangles(rend_context& ctx, RenderPass& pass, const RenderPass& previousPass)
@@ -80,6 +140,18 @@ void sortTriangles(rend_context& ctx, RenderPass& pass, const RenderPass& previo
 	triangleList.reserve(vtx_count);
 	triangleList.clear();
 
+	// Vulkan tests the same triangles against the final viewport after
+	// sorting. Share the divide, but keep every triangle in the sort so
+	// that draw boundaries and the provoking vertex stay unchanged.
+#ifdef __ANDROID__
+	if (settings.platform.isNaomi2() && !ctx.isRTT && ctx.render_passes.size() == 1
+			&& shared_geometry::supportsStrips() && vtx_count > 1024)
+	{
+		ctx.projectedFirst = pp_base->first;
+		ctx.projected.resize(vtx_count);
+	}
+#endif
+
 	for (const PolyParam *pp = pp_base; pp != pp_end; pp++)
 	{
 		if (pp->count < 3)
@@ -87,40 +159,53 @@ void sortTriangles(rend_context& ctx, RenderPass& pass, const RenderPass& previo
 
 		const Vertex *v0 = &ctx.verts[pp->first];
 		const Vertex *v1 = &ctx.verts[pp->first + 1];
-		float z0 = 0, z1 = 0;
 
 		if (pp->isNaomi2())
 		{
-			z0 = getProjectedZ(v0, ctx.matrices[pp->mvMatrix].mat);
-			z1 = getProjectedZ(v1, ctx.matrices[pp->mvMatrix].mat);
+			const float *mv = ctx.matrices[pp->mvMatrix].mat;
+			const float *proj = nullptr;
+			glm::vec2 *screen = nullptr;
+			if (pp->first - ctx.projectedFirst < ctx.projected.size())
+			{
+				proj = ctx.matrices[pp->projMatrix].mat;
+				screen = &ctx.projected[pp->first - ctx.projectedFirst];
+			}
+			float z0 = getProjectedZ(v0, mv, proj, screen);
+			float z1 = getProjectedZ(v1, mv, proj, screen ? screen + 1 : nullptr);
+			// ELAN joins strips with repeated vertices. Reuse the shared
+			// edge test and advance parity and depth even across a join.
+			auto same = [](const Vertex& a, const Vertex& b) {
+				return a.x == b.x && a.y == b.y && a.z == b.z;
+			};
+			bool repeated = same(*v0, *v1);
+			for (u32 i = 2; i < pp->count; ++i)
+			{
+				const float z2 = getProjectedZ(v0 + i, mv, proj, screen ? screen + i : nullptr);
+				const bool nextRepeated = same(v0[i - 1], v0[i]);
+				if (!repeated && !nextRepeated && !same(v0[i - 2], v0[i]))
+				{
+					triangleList.emplace_back((u32)(pp - pp_base), pp->first + i, (i & 1) != 0);
+					triangleList.back().z = std::min(z0, std::min(z1, z2));
+				}
+				repeated = nextRepeated;
+				z0 = z1;
+				z1 = z2;
+			}
+			continue;
 		}
-		else
-		{
-			if (is_vertex_inf(*v0))
-				v0 = nullptr;
-			if (is_vertex_inf(*v1))
-				v1 = nullptr;
-		}
+		if (is_vertex_inf(*v0))
+			v0 = nullptr;
+		if (is_vertex_inf(*v1))
+			v1 = nullptr;
 		for (u32 i = 2; i < pp->count; i++)
 		{
 			const Vertex *v2 = &ctx.verts[pp->first + i];
-			if (!pp->isNaomi2() && is_vertex_inf(*v2))
+			if (is_vertex_inf(*v2))
 				v2 = nullptr;
 			if (v0 != nullptr && v1 != nullptr && v2 != nullptr)
 			{
-				triangleList.emplace_back((u32)(pp - pp_base),
-						(u32)(v0 - &ctx.verts[0]), (u32)(v1 - &ctx.verts[0]), (u32)(v2 - &ctx.verts[0]));
-				if (pp->isNaomi2())
-				{
-					float z2 = getProjectedZ(v2, ctx.matrices[pp->mvMatrix].mat);
-					triangleList.back().z = std::min(z0, std::min(z1, z2));
-					z0 = z1;
-					z1 = z2;
-				}
-				else
-				{
-					triangleList.back().z = minZ(&ctx.verts[0], triangleList.back().vid);
-				}
+				triangleList.emplace_back((u32)(pp - pp_base), pp->first + i, (i & 1) != 0);
+				triangleList.back().z = std::min(std::min(v0->z, v1->z), v2->z);
 			}
 			if (i & 1)
 				v1 = v2;
@@ -130,7 +215,11 @@ void sortTriangles(rend_context& ctx, RenderPass& pass, const RenderPass& previo
 	}
 
 	//sort them
-	std::stable_sort(triangleList.begin(), triangleList.end());
+	CAB_ADD(triangles, triangleList.size());
+	{
+		CAB_TIME(sortUs);
+		sortDepth(triangleList);
+	}
 
 	//Merge pids/draw cmds if two different pids are actually equal
 	for (size_t k = 1; k < triangleList.size(); k++)
@@ -139,23 +228,33 @@ void sortTriangles(rend_context& ctx, RenderPass& pass, const RenderPass& previo
 			const PolyParam& curPoly = pp_base[triangleList[k].pid];
 			const PolyParam& prevPoly = pp_base[triangleList[k - 1].pid];
 			if (curPoly.equivalentIgnoreCullingDirection(prevPoly)
-					&& (curPoly.isp.CullMode < 2 || curPoly.isp.CullMode == prevPoly.isp.CullMode))
+					&& (curPoly.isp.CullMode < 2 || curPoly.isp.CullMode == prevPoly.isp.CullMode
+						|| (curPoly.isNaomi2() && prevPoly.isp.CullMode >= 2)))
+			{
+				// Reverse winding to match the preceding batch. The last vertex
+				// still supplies the flat color.
+				if (curPoly.isp.CullMode >= 2 && curPoly.isp.CullMode != prevPoly.isp.CullMode)
+					triangleList[k].lastAndWinding ^= IndexTrig::Reversed;
 				triangleList[k].pid = triangleList[k - 1].pid;
+			}
 		}
 
 	//re-assemble them into drawing commands
 
 	int idx = -1;
 	int idxSize = ctx.idx.size();
+	ctx.idx.resize(idxSize + triangleList.size() * 3);
 
 	for (size_t i = 0; i < triangleList.size(); i++)
 	{
 		int pid = triangleList[i].pid;
-		u32* midx = triangleList[i].vid;
-
-		ctx.idx.emplace_back(midx[0]);
-		ctx.idx.emplace_back(midx[1]);
-		ctx.idx.emplace_back(midx[2]);
+		const u32 code = triangleList[i].lastAndWinding;
+		const u32 lastVertex = code & ~IndexTrig::Reversed;
+		const u32 flip = code >> 31;
+		auto *out = ctx.idx.data() + idxSize + i * 3;
+		out[0] = lastVertex - 2 + flip;
+		out[1] = lastVertex - 1 - flip;
+		out[2] = lastVertex;
 
 		if (idx != pid)
 		{
@@ -194,6 +293,41 @@ static bool operator<(const PolyParam& left, const PolyParam& right)
 	return left.zvZ < right.zvZ;
 }
 
+#ifdef __ANDROID__
+struct DepthIndex
+{
+	u32 index;
+	float z;
+
+	bool operator<(const DepthIndex& other) const { return z < other.z; }
+};
+
+static void sortStripDepths(PolyParam *first, PolyParam *end)
+{
+	constexpr size_t threshold = 128;
+	const size_t count = end - first;
+	if (count < threshold)
+		return std::stable_sort(first, end);
+
+	// Keep the large material and transform records in place during the
+	// stable radix passes. Gather them once using the original strip indices.
+	static thread_local std::vector<DepthIndex> order;
+	static thread_local std::vector<PolyParam> sorted;
+	order.resize(count);
+	for (u32 i = 0; i < count; ++i)
+	{
+		if (!std::isfinite(first[i].zvZ))
+			return std::stable_sort(first, end);
+		order[i] = { i, first[i].zvZ };
+	}
+	sortDepth(order, threshold);
+	sorted.resize(count);
+	for (size_t i = 0; i < count; ++i)
+		sorted[i] = first[order[i].index];
+	std::copy(sorted.begin(), sorted.end(), first);
+}
+#endif
+
 void sortPolyParams(std::vector<PolyParam>& polys, int first, int end, rend_context& ctx)
 {
 	if (end - first <= 1)
@@ -205,6 +339,8 @@ void sortPolyParams(std::vector<PolyParam>& polys, int first, int end, rend_cont
 	{
 		if (pp->count < 3)
 		{
+			if (pp->resident.count)
+				continue;
 			pp->zvZ = 0;
 		}
 		else
@@ -214,6 +350,9 @@ void sortPolyParams(std::vector<PolyParam>& polys, int first, int end, rend_cont
 
 			if (pp->isNaomi2())
 			{
+				// ELAN supplied the sort key for an unclipped strip.
+				if (pp->zvZ > 0)
+					continue;
 				glm::mat4 mvMat = glm::make_mat4(ctx.matrices[pp->mvMatrix].mat);
 				glm::vec3 min{ 1e38f, 1e38f, 1e38f };
 				glm::vec3 max{ -1e38f, -1e38f, -1e38f };
@@ -224,21 +363,7 @@ void sortPolyParams(std::vector<PolyParam>& polys, int first, int end, rend_cont
 					max = glm::max(max, pos);
 					vtx++;
 				}
-				glm::vec4 center((min + max) / 2.f, 1);
-				glm::vec4 extents(max - glm::vec3(center), 0);
-				// transform
-				center = mvMat * center;
-				glm::vec3 extentX = mvMat * glm::vec4(extents.x, 0, 0, 0);
-				glm::vec3 extentY = mvMat * glm::vec4(0, extents.y, 0, 0);
-				glm::vec3 extentZ = mvMat * glm::vec4(0, 0, extents.z, 0);
-				// new AA extents
-				glm::vec3 newExtent = glm::abs(extentX) + glm::abs(extentY) + glm::abs(extentZ);
-
-				min = glm::vec3(center) - newExtent;
-				max = glm::vec3(center) + newExtent;
-
-				// project
-				pp->zvZ = -1 / std::min(min.z, max.z);
+				pp->zvZ = naomi2StripDepth(min, max, mvMat);
 			}
 			else
 			{
@@ -254,7 +379,13 @@ void sortPolyParams(std::vector<PolyParam>& polys, int first, int end, rend_cont
 		}
 	}
 
+	if (std::is_sorted(&polys[first], pp_end))
+		return;
+#ifdef __ANDROID__
+	sortStripDepths(&polys[first], pp_end);
+#else
 	std::stable_sort(&polys[first], pp_end);
+#endif
 }
 
 void getRegionTileAddrAndSize(u32& address, u32& size)
@@ -361,6 +492,63 @@ void fix_texture_bleeding(const std::vector<PolyParam>& polys, int first, int en
 	}
 }
 
+#ifdef __ANDROID__
+// Sort within one translucent strip. The original depth key still determines
+// its position relative to other strips. Preserve ties, winding and the last
+// (provoking) vertex when replacing the strip with independent triangles.
+static bool sortWithinStrip(rend_context& ctx, PolyParam& poly, bool reverse)
+{
+	if (size_t(poly.mvMatrix) >= ctx.matrices.size() || poly.first > ctx.verts.size()
+			|| poly.count > ctx.verts.size() - poly.first)
+		return false;
+
+	const Vertex *v = ctx.verts.data() + poly.first;
+	const float *m = ctx.matrices[poly.mvMatrix].mat;
+	auto samePosition = [](const Vertex& a, const Vertex& b) {
+		return a.x == b.x && a.y == b.y && a.z == b.z;
+	};
+	static std::vector<DepthIndex> triangles;
+	triangles.clear();
+	triangles.reserve(poly.count);
+	float a = getProjectedZ(v, m, nullptr, nullptr);
+	float b = getProjectedZ(v + 1, m, nullptr, nullptr);
+	if (!std::isfinite(a) || !std::isfinite(b))
+		return false;
+	bool duplicate = samePosition(v[0], v[1]);
+	for (u32 i = 2; i < poly.count; ++i)
+	{
+		const float c = getProjectedZ(v + i, m, nullptr, nullptr);
+		if (!std::isfinite(c))
+			return false;
+		const bool adjacent = samePosition(v[i-1], v[i]);
+		if (!duplicate && !adjacent && !samePosition(v[i-2], v[i]))
+			triangles.push_back({i, std::min(a, std::min(b, c))});
+		duplicate = adjacent;
+		a = b;
+		b = c;
+	}
+	if (std::is_sorted(triangles.begin(), triangles.end()))
+		return false;
+
+	sortDepth(triangles, 64);
+	const u32 base = poly.first;
+	poly.first = ctx.idx.size();
+	poly.count = u32(triangles.size() * 3);
+	poly.localTriangles = true;
+	ctx.idx.resize(poly.first + poly.count);
+	u32 *dst = ctx.idx.data() + poly.first;
+	for (const auto& tri : triangles)
+	{
+		const u32 last = base + tri.index;
+		const u32 flip = (tri.index & 1) ^ reverse;
+		*dst++ = last - 2 + flip;
+		*dst++ = last - 1 - flip;
+		*dst++ = last;
+	}
+	return true;
+}
+#endif
+
 //
 // Create the vertex index, eliminating invalid vertices and merging strips when possible.
 // Use primitive restart when merging strips.
@@ -370,15 +558,120 @@ void makePrimRestartIndex(std::vector<PolyParam>& polys, int first, int end, boo
 	if (first >= (int)polys.size())
 		return;
 	PolyParam *last_poly = nullptr;
+#ifdef __ANDROID__
+	const PolyParam *previousClip = nullptr;
+	// Bound CPU work across the entire pass. Small strips rarely benefit
+	// and large ones can stall the render thread even on their own.
+	u32 sortBudget = 0;
+	if (&polys == &ctx.global_param_tr && !ctx.isRTT && ctx.render_passes.size() == 1
+			&& ctx.render_passes.front().autosort && settings.platform.isNaomi2()
+			&& shared_geometry::supportsStrips() && shared_geometry::perStrip()
+			&& !shared_geometry::fastGeometry() && !settings.network.online && !config::GGPOEnable)
+		sortBudget = 4096;
+#endif
 	const PolyParam *end_poly = polys.data() + end;
 	for (PolyParam *poly = &polys[first]; poly != end_poly; poly++)
 	{
-		int first_index;
 		bool dupe_next_vtx = false;
-		if (merge
-				&& last_poly != nullptr
-				&& last_poly->count != 0
-				&& poly->equivalentIgnoreCullingDirection(*last_poly))
+#ifdef __ANDROID__
+		// Clipped strips live in a separate buffer, but their winding must
+		// still follow the draw that would have started the merged strip.
+		// Keep this state local to the current render pass and polygon list.
+		const bool clipped = poly->resident.count && poly->resident.firstIndex != ~0u
+				&& poly->resident.firstIndex >= elan::StripArena::capacity;
+		if (clipped || previousClip)
+		{
+			const PolyParam *head = previousClip ? previousClip : last_poly;
+			if (merge && head && (previousClip || head->count) && (clipped || poly->count)
+					&& poly->isp.CullMode >= 2 && poly->isp.CullMode != head->isp.CullMode
+					&& poly->equivalentIgnoreCullingDirection(*head))
+			{
+				dupe_next_vtx = true;
+				poly->isp.CullMode = head->isp.CullMode;
+			}
+			if (clipped)
+			{
+				if (dupe_next_vtx)
+					++poly->resident.count;
+				else
+					++poly->resident.firstIndex;
+			}
+			previousClip = clipped ? poly : nullptr;
+		}
+#endif
+		if (poly->resident.count)
+		{
+			last_poly = nullptr;
+			continue;
+		}
+#ifdef __ANDROID__
+		// Opaque worker strips already use absolute 32-bit indices and
+		// primitive restart. Only nonmergeable draws enter this path.
+		if (poly->count && poly->resident.firstIndex != ~0u)
+		{
+			verify(&polys == &ctx.global_param_op && !dupe_next_vtx
+					&& poly->first == poly->resident.firstIndex
+					&& size_t(poly->first) + poly->count <= ctx.idx.size());
+			poly->resident.firstIndex = ~0u;
+			last_poly = nullptr;
+			continue;
+		}
+		// Only standard source-alpha blending, where overlap order is visible.
+		if (poly->count <= sortBudget && localSortCandidate(*poly, poly->count))
+		{
+			sortBudget -= poly->count;
+			if (sortWithinStrip(ctx, *poly, dupe_next_vtx))
+			{
+				last_poly = nullptr;
+				continue;
+			}
+		}
+#endif
+		const bool join = merge && last_poly && last_poly->count && poly->equivalentIgnoreCullingDirection(*last_poly);
+#ifdef FLYCAST_MALI_G52
+		// Consecutive immutable TA strips already encode every restart.
+		// Leave parity-changing joins and non-contiguous packets indexed.
+		if (!join && !dupe_next_vtx && merge && mali::activePacketStream && mali::activePacketStream->raw
+				&& (poly->first & mali::CompactBit) && poly->boundedStrip
+				&& poly->count >= 3 && poly->count <= 65535 && poly->pcw.Gouraud)
+		{
+			PolyParam *stop = poly + 1;
+			u32 n = poly->count;
+			bool linear = true;
+			for (; stop != end_poly && stop->equivalentIgnoreCullingDirection(*poly); ++stop)
+			{
+				if (!stop->boundedStrip || stop->first != poly->first + n || stop->count < 3 ||
+				    stop->count > 65535 - n || (stop->isp.CullMode >= 2 && stop->isp.CullMode != poly->isp.CullMode))
+				{
+					linear = false;
+					break;
+				}
+				n += stop->count;
+			}
+			if (linear)
+			{
+				for (auto *q = poly + 1; q != stop; ++q) q->count = 0;
+				poly->count = n;
+				poly = stop - 1;
+				last_poly = nullptr;
+				continue;
+			}
+		}
+#endif
+#ifdef __ANDROID__
+		// Preserve both sides of a merge. Flat shading also needs indices
+		// for the provoking vertex fixup on devices without the extension.
+		if (!join && !dupe_next_vtx && poly->isNaomi2() && poly->pcw.Gouraud && poly->count >= 3
+				&& shared_geometry::supportsStrips()
+				&& (!merge || poly + 1 == end_poly || !(poly + 1)->equivalentIgnoreCullingDirection(*poly)))
+		{
+			poly->linearStrip = true;
+			last_poly = nullptr;
+			continue;
+		}
+#endif
+		int first_index;
+		if (join)
 		{
 			ctx.idx.push_back(~0);
 			dupe_next_vtx = poly->isp.CullMode >= 2 && poly->isp.CullMode != last_poly->isp.CullMode;
@@ -389,45 +682,78 @@ void makePrimRestartIndex(std::vector<PolyParam>& polys, int first, int end, boo
 			last_poly = poly;
 			first_index = ctx.idx.size();
 		}
-		int last_good_vtx = -1;
-		for (u32 i = 0; i < poly->count; i++)
+		if (poly->boundedStrip && poly->count)
 		{
-			const Vertex& vtx = ctx.verts[poly->first + i];
-			if (!poly->isNaomi2() && is_vertex_inf(vtx))
+#ifdef FLYCAST_MALI_G52
+			if (mali::activePacketStream && mali::activePacketStream->raw && (poly->first & mali::CompactBit))
 			{
-				bool odd = i & 1;
-				while (i < poly->count - 1)
-				{
-					odd = !odd;
-					const Vertex& next_vtx = ctx.verts[poly->first + i + 1];
-					if (!is_vertex_inf(next_vtx))
-					{
-						if (poly->count - (i + 1) < 3)
-							// skip remaining incomplete triangle
-							i = poly->count - 1;
-						else
-						{
-							if (last_good_vtx >= 0)
-								// reset the strip
-								ctx.idx.push_back(~0);
-							if (odd && poly->isp.CullMode >= 2)
-								// repeat next vertex to get culling right
-								dupe_next_vtx = true;
-						}
-						break;
+				const auto *packet = mali::activePacketStream->raw + (poly->first & ~mali::CompactBit) * 32;
+				bool boundary = true;
+				for (u32 i = 0; i < poly->count; ++i) {
+					if (boundary) {
+						if (i) ctx.idx.push_back(~0u);
+						if (dupe_next_vtx) ctx.idx.push_back(poly->first + i);
 					}
-					i++;
+					ctx.idx.push_back(poly->first + i);
+					boundary = (packet[i * 32 + 3] & 16) != 0;
 				}
 			}
 			else
+#endif
 			{
-				last_good_vtx = poly->first + i;
 				if (dupe_next_vtx)
+					ctx.idx.push_back(poly->first);
+				for (u32 i = 0; i < poly->count; ++i) ctx.idx.push_back(poly->first + i);
+			}
+		}
+		else
+		{
+#if defined(FLYCAST_MALI_G52)
+			// Warm the vertex stream before the strip validity checks.
+			if (!poly->isNaomi2() && size_t(poly->first) + 12 < ctx.verts.size())
+				for (u32 j = 0; j < poly->count && j + 12 < ctx.verts.size() - poly->first; ++j)
+					__builtin_prefetch(&ctx.verts[poly->first + j + 12], 0, 0);
+#endif
+			int last_good_vtx = -1;
+			for (u32 i = 0; i < poly->count; i++)
+			{
+				const Vertex& vtx = ctx.verts[poly->first + i];
+				if (!poly->isNaomi2() && is_vertex_inf(vtx))
 				{
-					ctx.idx.push_back(last_good_vtx);
-					dupe_next_vtx = false;
+					bool odd = i & 1;
+					while (i < poly->count - 1)
+					{
+						odd = !odd;
+						const Vertex& next_vtx = ctx.verts[poly->first + i + 1];
+						if (!is_vertex_inf(next_vtx))
+						{
+							if (poly->count - (i + 1) < 3)
+								// skip remaining incomplete triangle
+								i = poly->count - 1;
+							else
+							{
+								if (last_good_vtx >= 0)
+									// reset the strip
+									ctx.idx.push_back(~0);
+								if (odd && poly->isp.CullMode >= 2)
+									// repeat next vertex to get culling right
+									dupe_next_vtx = true;
+							}
+							break;
+						}
+						i++;
+					}
 				}
-				ctx.idx.push_back(last_good_vtx);
+				else
+				{
+					last_good_vtx = poly->first + i;
+					if (dupe_next_vtx)
+					{
+						ctx.idx.push_back(last_good_vtx);
+						dupe_next_vtx = false;
+					}
+					ctx.idx.push_back(last_good_vtx);
+				}
 			}
 		}
 		if (last_poly == poly)

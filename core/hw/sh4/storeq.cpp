@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
 	This file is part of Flycast.
 
@@ -18,6 +19,8 @@
 #include "sh4_mem.h"
 #include "modules/mmu.h"
 #include "hw/pvr/pvr_mem.h"
+#include "hw/pvr/ta.h"
+#include "hw/pvr/elan.h"
 
 static u32 CCN_QACR_TR[2];
 
@@ -66,9 +69,27 @@ static void DYNACALL sqWrite_nommu_area_3_nonvmem(u32 dest, Sh4Context *ctx)
 	memcpy((SQBuffer *)&pmem[dest & (RAM_MASK - 0x1F)], &ctx->sq_buffer[(dest >> 5) & 1], sizeof(SQBuffer));
 }
 
+static void DYNACALL sqWriteElan(u32 dest, Sh4Context *ctx)
+{
+	// The upper half of area 2 is contiguous ELAN RAM. The lower
+	// half includes command and register writes with side effects.
+	if (dest & 0x02000000)
+	{
+		const u32 offset = dest & (elan::ERAM_SIZE_MAX - sizeof(SQBuffer));
+		memcpy(elan::RAM + offset, &ctx->sq_buffer[(dest >> 5) & 1], sizeof(SQBuffer));
+	}
+	else
+		sqWrite<false>(dest, ctx);
+}
+
 static void DYNACALL sqWriteTA(u32 dest, Sh4Context *ctx)
 {
-	TAWriteSQ(dest, ctx->sq_buffer);
+	// Area 4 store queues almost always target the polygon FIFO.
+	// Bits 23 and 24 select the YUV/VRAM paths handled by TAWriteSQ.
+	if (likely((dest & 0x01800000) == 0))
+		ta_vtx_data32(&ctx->sq_buffer[(dest >> 5) & 1]);
+	else
+		TAWriteSQ(dest, ctx->sq_buffer);
 }
 
 void setSqwHandler()
@@ -86,6 +107,10 @@ void setSqwHandler()
 
 		switch (area)
 		{
+		case 2:
+			ctx.doSqWrite = settings.platform.isNaomi2() ? &sqWriteElan : &sqWrite<false>;
+			break;
+
 		case 3:
 			if (addrspace::virtmemEnabled())
 				ctx.doSqWrite = &sqWrite_nommu_area_3;
@@ -94,7 +119,7 @@ void setSqwHandler()
 			break;
 
 		case 4:
-			ctx.doSqWrite = &sqWriteTA;
+			ctx.doSqWrite = settings.platform.isNaomi2() ? &sqWriteTA : &ta_storeQueueNoElan;
 			break;
 
 		default:

@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 #pragma once
 #include "types.h"
 #include "ta_ctx.h"
@@ -11,6 +12,7 @@ struct TA_context;
 void ta_vtx_ListInit(bool continuation);
 void ta_vtx_SoftReset();
 
+void DYNACALL ta_storeQueueNoElan(u32 dest, Sh4Context *ctx);
 void DYNACALL ta_vtx_data32(const SQBuffer *data);
 void ta_vtx_data(const SQBuffer *data, u32 size);
 
