@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 #include "types.h"
 #include "sh4_if.h"
 #include "sh4_sched.h"
@@ -117,11 +118,10 @@ u64 sh4_sched_now64()
 	return sh4_sched_ffb - Sh4cntx.sh4_sched_next;
 }
 
-void sh4_sched_request(int id, int cycles)
+static void setDeadline(sched_list& sched, int cycles)
 {
 	verify(cycles == -1 || (cycles >= 0 && cycles <= SH4_MAIN_CLOCK));
 
-	sched_list& sched = sch_list[id];
 	sched.start = sh4_sched_now();
 
 	if (cycles == -1)
@@ -134,7 +134,11 @@ void sh4_sched_request(int id, int cycles)
 		if (sched.end == -1)
 			sched.end++;
 	}
+}
 
+void sh4_sched_request(int id, int cycles)
+{
+	setDeadline(sch_list[id], cycles);
 	sh4_sched_ffts();
 }
 
@@ -166,7 +170,9 @@ static void handle_cb(sched_list& sched)
 	int re_sch = sched.cb(sched.tag, remain, jitter, sched.arg);
 
 	if (re_sch > 0)
-		sh4_sched_request(&sched - &sch_list[0], std::max(0, re_sch - jitter));
+		// The tick already rescans all deadlines after dispatch. Preserve
+		// the current time and callback ordering without a second scan.
+		setDeadline(sched, std::max(0, re_sch - jitter));
 }
 
 void sh4_sched_tick(int cycles)

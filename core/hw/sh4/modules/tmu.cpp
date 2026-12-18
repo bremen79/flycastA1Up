@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
 	Lovely timers, its amazing how many times this module was bugged
 */
@@ -69,6 +70,11 @@ static u32 read_TMU_TCNT(u32 addr)
 		return reloadCounter(ch, v);
 	else
 		return (u32)v;
+}
+
+u32 readTmuCounter0()
+{
+	return read_TMU_TCNT<0>(TMU_TCNT0_addr);
 }
 
 template<u32 ch>
@@ -278,4 +284,12 @@ void TMURegisters::deserialize(Deserializer& deser)
 		for (int schedId : tmu_sched)
 			sh4_sched_deserialize(deser, schedId);
 	}
+}
+
+// Preview without scheduling, reloading the counter or firing an interrupt.
+bool previewCounter0(u32 elapsed, u32& value)
+{
+	const s64 counter = tmu_ch_base[0] - (((now() + elapsed) >> tmu_shift[0]) & tmu_mask[0]);
+	value = u32(counter);
+	return counter >= 0 && counter <= 0xffffffffLL;
 }

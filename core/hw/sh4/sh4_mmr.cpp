@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
 	Sh4 internal register routing (P4 & 'area 7')
 */
@@ -387,15 +388,11 @@ void DYNACALL WriteMem_P4(u32 addr,T data)
 template <class T>
 T DYNACALL ReadMem_p4mmr(u32 addr)
 {
-	if ((addr & 0x1fffffff) != TMU_TCNT0_addr)
-		DEBUG_LOG(SH4, "read %s", regName(addr));
-
-	/*
-	if (likely(addr == 0xffd80024))
-		return TMU_TCNT(2);
-	if (likely(addr == 0xFFD8000C))
-		return TMU_TCNT(0);
-	*/
+	// Timer polling is common. A constant address lets the compiler
+	// select the register directly while retaining its live read handler.
+	if ((addr & 0x1fffffff) == TMU_TCNT0_addr)
+		return tmu.read<T>(TMU_TCNT0_addr);
+	DEBUG_LOG(SH4, "read %s", regName(addr));
 	if (likely(addr == 0xFF000028))
 		return (T)CCN_INTEVT;
 	if (likely(addr == 0xFFA0002C))
