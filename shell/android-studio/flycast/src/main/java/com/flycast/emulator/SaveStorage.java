@@ -21,6 +21,7 @@ final class SaveStorage {
     static synchronized File prepare(Context context, SharedPreferences prefs, File home) throws IOException {
         File local = new File(home, "data");
         Files.createDirectories(local.toPath()); // also holds internal performance caches
+        PerformanceCache.trimOnStartup(local);
         String marker = prefs.getString(MARKER, null);
         String legacy = prefs.getString(LEGACY_PATH, null);
         File first = null;
@@ -97,9 +98,7 @@ final class SaveStorage {
         try (Stream<Path> entries = Files.list(source)) {
             for (Path from : (Iterable<Path>) entries::iterator) {
                 String name = from.getFileName().toString();
-                if ((name.endsWith(".bin") && (name.startsWith("sh4-v1-") || name.startsWith("segments-v1-")
-                        || name.startsWith("hunks-v1-") || name.startsWith("pipelines-")
-                        || name.endsWith("-pipelines-v1.bin"))) || name.equals("vulkan_pipeline.cache"))
+                if (PerformanceCache.isCache(name) && Files.isRegularFile(from))
                     continue;
                 Path to = target.resolve(name);
                 if (Files.isSymbolicLink(from))

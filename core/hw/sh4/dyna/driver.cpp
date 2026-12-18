@@ -9,6 +9,7 @@
 #include <array>
 #include <algorithm>
 #include <cstdio>
+#include <sys/stat.h>
 #include <cstring>
 #include <memory>
 #include <unordered_map>
@@ -202,10 +203,16 @@ static bool readHints()
 				&& std::fgetc(file) == EOF && !std::ferror(file)
 				&& XXH64(hints.data(), hints.size() * sizeof(Hint), Version) == header.checksum;
 	}
-	std::fclose(file);
-	if (!ok || !std::all_of(hints.begin(), hints.end(), [](const Hint& h) {
+	ok = ok && std::all_of(hints.begin(), hints.end(), [](const Hint& h) {
 		return !h.reserved && !(h.fpscr >> 22) && valid(h.pc, h.bytes);
-	}))
+	});
+#ifdef FLYCAST_MALI_G52
+	// Record one cache hit per profile load for startup eviction.
+	if (ok)
+		futimens(fileno(file), nullptr);
+#endif
+	std::fclose(file);
+	if (!ok)
 	{
 		hints.clear();
 		return false;

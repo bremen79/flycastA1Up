@@ -14,7 +14,7 @@ Supply your own games and BIOS files.
 
 ## Saves and SD card storage
 
-FlycastA1Up uses a writable SD card for save states, VMU saves, arcade memory, BIOS files and game artwork by default. Settings, controller mappings and performance caches stay on internal storage. Custom paths take precedence.
+FlycastA1Up uses a writable SD card for save states, VMU saves, arcade memory, BIOS files and game artwork by default. Settings, controller mappings and performance caches stay on internal storage. Custom paths take precedence. At startup, FlycastA1Up trims internal performance caches to 32 MiB by removing the least recently used entries first.
 
 Android assigns each card a mount path. FlycastA1Up detects it automatically. Both paths below start at the root of your card.
 

@@ -7,6 +7,9 @@
 #include <cstring>
 #include <new>
 #include <memory>
+#ifdef FLYCAST_MALI_G52
+#include <sys/stat.h>
+#endif
 // Only block numbers are retained between launches. Hinted data is always
 // decoded from the current read-only image before the guest receives it.
 template<u32 maxEntries, u32 maxBytes>
@@ -85,7 +88,6 @@ private:
 				&& header[3] > 0 && header[3] <= limit
 				&& std::fread(ids, sizeof(u32), header[3], f) == header[3]
 				&& std::fgetc(f) == EOF && !std::ferror(f);
-			std::fclose(f);
 			if (ok)
 			{
 				std::sort(ids, ids + header[3]);
@@ -93,6 +95,12 @@ private:
 						&& std::adjacent_find(ids, ids + header[3]) == ids + header[3])
 					n = header[3];
 			}
+#ifdef FLYCAST_MALI_G52
+			// Refresh recency once on load, never on individual disc reads.
+			if (n)
+				futimens(fileno(f), nullptr);
+#endif
+			std::fclose(f);
 		}
 		// Prioritize learned reads, then spend spare capacity on boot data.
 		// The list stays unique and sorted for sequential I/O and load().
