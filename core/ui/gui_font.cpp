@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
  Copyright 2026 flyinghead
  
@@ -22,6 +23,57 @@
 #include "oslib/resources.h"
 #include "IconsFontAwesome6.h"
 #include "imgui/misc/freetype/imgui_freetype.h"
+
+#if defined(__ANDROID__) && defined(FLYCAST_MALI_G52)
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <climits>
+#include <map>
+#endif
+
+static ImFont *addFileFont(const char *path, float size, const ImFontConfig *config)
+{
+	auto *atlas = ImGui::GetIO().Fonts;
+#if defined(__ANDROID__) && defined(FLYCAST_MALI_G52)
+	// These files are immutable for the process lifetime. ImGui may read
+	// them again when a new glyph is requested, including after a pause.
+	if (strncmp(path, "/system/fonts/", 14) == 0)
+	{
+		struct FontFile {
+			void *data = MAP_FAILED;
+			int bytes = 0;
+			~FontFile() { if (data != MAP_FAILED) munmap(data, bytes); }
+		};
+		static std::map<std::string, FontFile> files;
+		auto& file = files[path];
+		if (file.data == MAP_FAILED)
+		{
+			int fd = open(path, O_RDONLY | O_CLOEXEC);
+			if (fd >= 0)
+			{
+				struct stat st;
+				if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 100 && st.st_size <= INT_MAX)
+				{
+					file.bytes = static_cast<int>(st.st_size);
+					file.data = mmap(nullptr, file.bytes, PROT_READ, MAP_PRIVATE, fd, 0);
+				}
+				close(fd);
+			}
+		}
+		if (file.data != MAP_FAILED)
+		{
+			ImFontConfig cfg = *config;
+			cfg.FontDataOwnedByAtlas = false;
+			if (!cfg.Name[0])
+				snprintf(cfg.Name, sizeof(cfg.Name), "%s", strrchr(path, '/') + 1);
+			return atlas->AddFontFromMemoryTTF(file.data, file.bytes, size, &cfg);
+		}
+	}
+#endif
+	return atlas->AddFontFromFileTTF(path, size, config);
+}
 
 ImFont *boldFont;
 
@@ -205,7 +257,7 @@ static void loadFonts(const std::vector<FontEntry>& entries, const ImFontConfig&
 			static ImWchar faRanges[] = { ICON_MIN_FA, ICON_MAX_FA, 0 };
 			entryCfg.GlyphExcludeRanges = faRanges;
 			
-			ImFont* font = ImGui::GetIO().Fonts->AddFontFromFileTTF(path.c_str(), e.size, &entryCfg, nullptr);
+			ImFont* font = addFileFont(path.c_str(), e.size, &entryCfg);
 			if (font)
 			{
 				loaded = true;
@@ -414,8 +466,8 @@ void gui_loadFonts()
 	registerFont(boldFonts,	{ .lang="zh", .paths = { "/System/Library/Fonts/PingFang.ttc" }, .fontNo=FontFace::PingFang::Semibold, .size=fontSize * 1.185f, .offsetY=-0.03f });
 	
 #elif defined(__ANDROID__)
-	ImGui::GetIO().Fonts->AddFontFromFileTTF("/system/fonts/NotoColorEmoji.ttf", fontSize, &emojiConfig);
-	ImGui::GetIO().Fonts->AddFontFromFileTTF("/system/fonts/NotoColorEmoji.ttf", fontSize, &emojiBoldConfig);
+	addFileFont("/system/fonts/NotoColorEmoji.ttf", fontSize, &emojiConfig);
+	addFileFont("/system/fonts/NotoColorEmoji.ttf", fontSize, &emojiBoldConfig);
 	
 	registerFont(fonts,     { .lang="cjk", .paths={
 		"/system/fonts/NotoSansCJK-Medium.ttc",
