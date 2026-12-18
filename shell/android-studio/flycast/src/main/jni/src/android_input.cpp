@@ -1,3 +1,5 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
+#include "cabinet_input.h"
 /*
 	Copyright 2024 flyinghead
 
@@ -17,6 +19,8 @@
     along with Flycast.  If not, see <https://www.gnu.org/licenses/>.
 */
 #include "android_gamepad.h"
+#include "ui/cabinet_menu.h"
+#include "ui/gui.h"
 #include "android_keyboard.h"
 #include "ui/vgamepad.h"
 #include "cfg/option.h"
@@ -37,7 +41,11 @@ jmethodID inputDeviceManager_rumble;
 // VGamepad
 //
 extern "C" JNIEXPORT jint JNICALL Java_com_flycast_emulator_emu_VGamepad_getVibrationPower(JNIEnv *env, jobject obj) {
+#ifdef FLYCAST_MALI_G52
+	return 0;
+#else
 	return (jint)config::VirtualGamepadVibration;
+#endif
 }
 
 extern "C" JNIEXPORT void JNICALL Java_com_flycast_emulator_emu_VGamepad_show(JNIEnv * env, jobject obj) {
@@ -130,6 +138,8 @@ extern "C" JNIEXPORT void JNICALL Java_com_flycast_emulator_periph_InputDeviceMa
 
 		std::shared_ptr<AndroidGamepadDevice> gamepad = std::make_shared<AndroidGamepadDevice>(maple_port, id, joyname.c_str(), unique_id.c_str(), full, half);
 		AndroidGamepadDevice::AddAndroidGamepad(gamepad);
+		if (joyname == "robot")
+			cabinet::menuInput.connect(id);
 		gamepad->setRumbleEnabled(hasRumble);
 	}
 }
@@ -146,6 +156,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_flycast_emulator_periph_InputDeviceMa
 	}
 	else {
 		std::shared_ptr<AndroidGamepadDevice> device = AndroidGamepadDevice::GetAndroidGamepad(id);
+		cabinet::menuInput.disconnect(id);
 		if (device)
 			AndroidGamepadDevice::RemoveAndroidGamepad(device);
 	}
@@ -171,11 +182,21 @@ extern "C" JNIEXPORT void JNICALL Java_com_flycast_emulator_periph_InputDeviceMa
 extern "C" JNIEXPORT jboolean JNICALL Java_com_flycast_emulator_periph_InputDeviceManager_joystickButtonEvent(JNIEnv *env, jobject obj,
 		jint id, jint key, jboolean pressed)
 {
+	if (id == 1 && pressed && key >= 96 && key <= 101)
+		++cabinet::rawDown;
 	std::shared_ptr<AndroidGamepadDevice> device = AndroidGamepadDevice::GetAndroidGamepad(id);
-	if (device != NULL)
-		return device->gamepad_btn_input(key, pressed);
-	else
+	if (!device)
 		return false;
+	using Route = cabinet::MenuInput::Route;
+	switch (cabinet::menuInput.route(id, key, pressed, device->is_input_detecting())) {
+	case Route::Menu:
+		return true;
+	case Route::Toggle:
+		gui_open_settings();
+		return true;
+	default:
+		return device->gamepad_btn_input(key, pressed);
+	}
 }
 
 extern "C" JNIEXPORT jboolean JNICALL Java_com_flycast_emulator_periph_InputDeviceManager_keyboardEvent(JNIEnv *env, jobject obj,
@@ -252,5 +273,6 @@ void input_term()
 	keyboard.reset();
 	GamepadDevice::Unregister(virtualGamepad);
 	virtualGamepad.reset();
+	cabinet::menuInput.connect(-1);
 	AndroidGamepadDevice::RemoveAll();
 }

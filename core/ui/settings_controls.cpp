@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
 	Copyright 2025 flyinghead
 
@@ -17,6 +18,9 @@
     along with Flycast.  If not, see <https://www.gnu.org/licenses/>.
  */
 #include "settings.h"
+#ifdef FLYCAST_MALI_G52
+#include "cabinet_menu.h"
+#endif
 #include "gui.h"
 #include "IconsFontAwesome6.h"
 #include "input/gamepad_device.h"
@@ -216,7 +220,9 @@ static constexpr Mapping dcButtons_src[] = {
 
 	{ EMU_BTN_NONE, Tnop("System Buttons") },
 	{ DC_BTN_START, Tnop("Start") },
+#ifndef FLYCAST_MALI_G52
 	{ DC_BTN_RELOAD, Tnop("Reload") },
+#endif
 
 	{ EMU_BTN_NONE, Tnop("Emulator") },
 	{ EMU_BTN_MENU, Tnop("Menu") },
@@ -272,7 +278,9 @@ static constexpr Mapping arcadeButtons_src[] = {
 
 	{ EMU_BTN_NONE, Tnop("System Buttons" )},
 	{ DC_BTN_START, Tnop("Start") },
+#ifndef FLYCAST_MALI_G52
 	{ DC_BTN_RELOAD, Tnop("Reload") },
+#endif
 	{ DC_BTN_D, Tnop("Coin") },
 	{ DC_DPAD2_UP, Tnop("Service") },
 	{ DC_DPAD2_DOWN, Tnop("Test") },
@@ -579,6 +587,20 @@ static void displayMappedControl(const std::shared_ptr<GamepadDevice>& gamepad, 
 	}
 }
 
+#ifdef FLYCAST_MALI_G52
+// Preview the binding without sending menu presses to the paused game.
+static bool cabinetHeld(const std::shared_ptr<GamepadDevice>& gamepad, DreamcastKey key)
+{
+	const auto combo = gamepad->get_input_mapping()->get_button_combo(gamepad_port, key);
+	if (combo.inputs.empty())
+		return false;
+	for (const auto& input : combo.inputs)
+		if (!input.is_button() || input.code >= cabinet::menuKeys.size() || !cabinet::menuKeys[input.code])
+			return false;
+	return true;
+}
+#endif
+
 static float getAxisValue(const std::shared_ptr<GamepadDevice>& gamepad, DreamcastKey axis)
 {
 	int port = gamepad->maple_port();
@@ -623,6 +645,10 @@ static void buttonListener(int port, DreamcastKey key, bool pressed)
 }
 
 static bool getButtonState(const std::shared_ptr<GamepadDevice>& gamepad, DreamcastKey btn) {
+	#ifdef FLYCAST_MALI_G52
+	if (gamepad->name() == "robot")
+		return cabinetHeld(gamepad, btn);
+#endif
 	return buttonState.count(btn) != 0;
 }
 
@@ -649,7 +675,7 @@ static void controller_mapping_popup(const std::shared_ptr<GamepadDevice>& gamep
 		}
 
 		std::shared_ptr<InputMapping> input_mapping = gamepad->get_input_mapping();
-		if (input_mapping == nullptr || ImGui::Button(T("Done"), ScaledVec2(100, 30)))
+		if (input_mapping == nullptr || ImGui::Button(T("Done"), ScaledVec2(100, 30)) || gui_menuBackPressed())
 		{
 			ImGui::CloseCurrentPopup();
 			gamepad->save_mapping(map_system);
@@ -830,6 +856,10 @@ static void controller_mapping_popup(const std::shared_ptr<GamepadDevice>& gamep
 				{
 					ImguiStyleColor _(ImGuiCol_PlotHistogram, ImVec4(0.557f, 0.268f, 0.965f, 1.f));
 					float v = getAxisValue(gamepad, systemMapping->key);
+#ifdef FLYCAST_MALI_G52
+					if (gamepad->name() == "robot")
+						v = cabinetHeld(gamepad, systemMapping->key) ? 1.f : 0.f;
+#endif
 					char s[32];
 					snprintf(s, sizeof(s), "%.0f%%", v * 100.f);
 					ImGui::ProgressBar(v, ImVec2(-1, 0), s);
@@ -933,10 +963,12 @@ static void gamepadSettingsPopup(const std::shared_ptr<GamepadDevice>& gamepad)
 		ImGui::NewLine();
 		if (gamepad->is_virtual_gamepad())
 		{
+#ifndef FLYCAST_MALI_G52
 			if (gamepad->is_rumble_enabled()) {
 				header(T("Haptic"));
 				OptionSlider(T("Power"), config::VirtualGamepadVibration, 0, 100, T("Haptic feedback power"), "%d%%");
 			}
+#endif
 			header(T("View"));
 			OptionSlider(T("Transparency"), config::VirtualGamepadTransparency, 0, 100, T("Virtual gamepad buttons transparency"), "%d%%");
 
@@ -1107,7 +1139,9 @@ void gui_settings_controls(std::array<bool, 4>& mapleDevicesChanges, std::array<
 	ImGui::Spacing();
 	header(T("Dreamcast Devices"));
     {
+#ifndef FLYCAST_MALI_G52
 		bool is_there_any_xhair = false;
+#endif
 		if (ImGui::BeginTable("dreamcastDevices", 4, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoSavedSettings,
 				ImVec2(0, 0), uiScaled(8)))
 		{
@@ -1130,10 +1164,15 @@ void gui_settings_controls(std::array<bool, 4>& mapleDevicesChanges, std::array<
 				{
 					for (int i = 0; i < IM_ARRAYSIZE(maple_device_types); i++)
 					{
-						bool is_selected = config::MapleMainDevices[bus] == maple_device_type_from_index(i);
+						const auto type = maple_device_type_from_index(i);
+#ifdef FLYCAST_MALI_G52
+						if (type == MDT_LightGun)
+							continue;
+#endif
+						bool is_selected = config::MapleMainDevices[bus] == type;
 						if (ImGui::Selectable(maple_device_types[i], &is_selected))
 						{
-							config::MapleMainDevices[bus] = maple_device_type_from_index(i);
+							config::MapleMainDevices[bus] = type;
 							mapleDevicesChanges[bus] = true;
 						}
 						if (is_selected)
@@ -1175,6 +1214,7 @@ void gui_settings_controls(std::array<bool, 4>& mapleDevicesChanges, std::array<
 						ImGui::EndCombo();
 					}
 				}
+#ifndef FLYCAST_MALI_G52
 				if (config::MapleMainDevices[bus] == MDT_LightGun)
 				{
 					ImGui::TableSetColumnIndex(3);
@@ -1209,6 +1249,7 @@ void gui_settings_controls(std::array<bool, 4>& mapleDevicesChanges, std::array<
 					}
 					is_there_any_xhair |= enabled;
 				}
+#endif
 
 				ImGui::PopItemWidth();
 			}
@@ -1221,9 +1262,11 @@ void gui_settings_controls(std::array<bool, 4>& mapleDevicesChanges, std::array<
 					T("Enables read and write access to physical VMU storage via DreamPicoPort or DreamPotato. "
 				"This is not compatible with load state events."));
 		}
+#ifndef FLYCAST_MALI_G52
 		{
 			DisabledScope scope(!is_there_any_xhair);
 			OptionSlider(T("Crosshair Size"), config::CrosshairSize, 10, 100);
 		}
+#endif
     }
 }

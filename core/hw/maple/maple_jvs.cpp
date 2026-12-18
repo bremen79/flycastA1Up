@@ -1,3 +1,5 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
+#include "cabinet_input.h"
 /*
 	 Copyright 2020 flyinghead
 
@@ -2224,6 +2226,10 @@ u32 jvs_io_board::handle_jvs_message(const u8 *buffer_in, u32 length_in, u8 *buf
 						JVS_STATUS1();	// report byte
 
 						u32 inputs[4];
+#if defined(__ANDROID__) && !defined(LIBRETRO)
+						if (first_player == 0 && !settings.network.online && !config::GGPOEnable)
+							cabinet::poll(buttons[0], naomi_button_mapping);
+#endif
 						read_digital_in(buttons, inputs);
 						JVS_OUT((inputs[0] & NAOMI_TEST_KEY) ? 0x80 : 0x00); // test, tilt1, tilt2, tilt3, unused, unused, unused, unused
 						LOGJVS("btns ");

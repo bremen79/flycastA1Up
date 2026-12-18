@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
 	Copyright 2019 flyinghead
 
@@ -17,6 +18,9 @@
     along with Flycast.  If not, see <https://www.gnu.org/licenses/>.
  */
 #include "gui.h"
+#ifdef FLYCAST_MALI_G52
+#include "cabinet_menu.h"
+#endif
 #include "rend/osd.h"
 #include "cfg/cfg.h"
 #include "imgui.h"
@@ -307,6 +311,20 @@ void gui_set_mouse_wheel(float delta) {
 	mouseTouchscreen = false;
 }
 
+// Called only from the UI thread. Do not dismiss a parent window when
+// a combo, child modal or active control is handling the cancel button.
+bool gui_menuBackPressed()
+{
+#ifdef FLYCAST_MALI_G52
+	return ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)
+		&& !ImGui::IsAnyItemActive()
+		&& !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)
+		&& ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+#else
+	return false;
+#endif
+}
+
 static void gui_newFrame()
 {
 	imguiDriver->newFrame();
@@ -330,24 +348,41 @@ static void gui_newFrame()
 	io.AddMouseButtonEvent(ImGuiMouseButton_Middle, (mouseButtons & (1 << 2)) != 0);
 	io.AddMouseButtonEvent(3, (mouseButtons & (1 << 3)) != 0);
 
+	u32 buttons = kcode[0];
+	s16 stickX = joyx[0], stickY = joyy[0];
+#ifdef FLYCAST_MALI_G52
+	if (gui_is_open() && cabinet::menuInput.snapshot(cabinet::menuKeys)) {
+		// Never combine the controller's guest bindings with menu actions.
+		const auto& keys = cabinet::menuKeys;
+		buttons = ~0u;
+		if (keys[AKEYCODE_DPAD_UP]) buttons &= ~DC_DPAD_UP;
+		if (keys[AKEYCODE_DPAD_DOWN]) buttons &= ~DC_DPAD_DOWN;
+		if (keys[AKEYCODE_DPAD_LEFT]) buttons &= ~DC_DPAD_LEFT;
+		if (keys[AKEYCODE_DPAD_RIGHT]) buttons &= ~DC_DPAD_RIGHT;
+		if (keys[AKEYCODE_BUTTON_A]) buttons &= ~DC_BTN_A;
+		if (keys[AKEYCODE_BUTTON_B]) buttons &= ~DC_BTN_B;
+		if (keys[AKEYCODE_BUTTON_Y]) buttons &= ~DC_BTN_Y;
+		stickX = stickY = 0;
+	}
+#endif
 	// shows a popup navigation window even in game because of the OSD
-	//io.AddKeyEvent(ImGuiKey_GamepadFaceLeft, ((kcode[0] & DC_BTN_X) == 0));
-	io.AddKeyEvent(ImGuiKey_GamepadFaceRight, ((kcode[0] & DC_BTN_B) == 0));
-	io.AddKeyEvent(ImGuiKey_GamepadFaceUp, ((kcode[0] & DC_BTN_Y) == 0));
-	io.AddKeyEvent(ImGuiKey_GamepadFaceDown, ((kcode[0] & DC_BTN_A) == 0));
-	io.AddKeyEvent(ImGuiKey_GamepadDpadLeft, ((kcode[0] & DC_DPAD_LEFT) == 0));
-	io.AddKeyEvent(ImGuiKey_GamepadDpadRight, ((kcode[0] & DC_DPAD_RIGHT) == 0));
-	io.AddKeyEvent(ImGuiKey_GamepadDpadUp, ((kcode[0] & DC_DPAD_UP) == 0));
-	io.AddKeyEvent(ImGuiKey_GamepadDpadDown, ((kcode[0] & DC_DPAD_DOWN) == 0));
+	//io.AddKeyEvent(ImGuiKey_GamepadFaceLeft, ((buttons & DC_BTN_X) == 0));
+	io.AddKeyEvent(ImGuiKey_GamepadFaceRight, ((buttons & DC_BTN_B) == 0));
+	io.AddKeyEvent(ImGuiKey_GamepadFaceUp, ((buttons & DC_BTN_Y) == 0));
+	io.AddKeyEvent(ImGuiKey_GamepadFaceDown, ((buttons & DC_BTN_A) == 0));
+	io.AddKeyEvent(ImGuiKey_GamepadDpadLeft, (buttons & DC_DPAD_LEFT) == 0 || stickX < -16384);
+	io.AddKeyEvent(ImGuiKey_GamepadDpadRight, (buttons & DC_DPAD_RIGHT) == 0 || stickX > 16384);
+	io.AddKeyEvent(ImGuiKey_GamepadDpadUp, (buttons & DC_DPAD_UP) == 0 || stickY < -16384);
+	io.AddKeyEvent(ImGuiKey_GamepadDpadDown, (buttons & DC_DPAD_DOWN) == 0 || stickY > 16384);
 
 	float analog;
-	analog = joyx[0] < 0 ? -(float)joyx[0] / 32768.f : 0.f;
+	analog = stickX < 0 ? -(float)stickX / 32768.f : 0.f;
 	io.AddKeyAnalogEvent(ImGuiKey_GamepadLStickLeft, analog > 0.1f, analog);
-	analog = joyx[0] > 0 ? (float)joyx[0] / 32768.f : 0.f;
+	analog = stickX > 0 ? (float)stickX / 32768.f : 0.f;
 	io.AddKeyAnalogEvent(ImGuiKey_GamepadLStickRight, analog > 0.1f, analog);
-	analog = joyy[0] < 0 ? -(float)joyy[0] / 32768.f : 0.f;
+	analog = stickY < 0 ? -(float)stickY / 32768.f : 0.f;
 	io.AddKeyAnalogEvent(ImGuiKey_GamepadLStickUp, analog > 0.1f, analog);
-	analog = joyy[0] > 0 ? (float)joyy[0] / 32768.f : 0.f;
+	analog = stickY > 0 ? (float)stickY / 32768.f : 0.f;
 	io.AddKeyAnalogEvent(ImGuiKey_GamepadLStickDown, analog > 0.1f, analog);
 
 	ImGui::GetStyle().Colors[ImGuiCol_ModalWindowDimBg] = ImVec4(0.06f, 0.06f, 0.06f, 0.94f);
@@ -585,7 +620,7 @@ static void gui_display_commands()
 		ImguiStyleVar _1{ImGuiStyleVar_FramePadding, ScaledVec2(12.f, 3.f)};
 
 		// Resume
-		if (IconButton(ICON_FA_PLAY, T("Resume"), ScaledVec2(buttonWidth, 50)).realize())
+		if (IconButton(ICON_FA_PLAY, T("Resume"), ScaledVec2(buttonWidth, 50)).realize() || gui_menuBackPressed())
 		{
 			GamepadDevice::load_system_mappings();
 			gui_setState(GuiState::Closed);
@@ -903,12 +938,19 @@ static void gui_display_content()
 		if (ImGui::Button(T("Load...")))
 			gui_load_game();
 		ImGui::SameLine();
-#elif defined(__SWITCH__)
+#elif defined(__SWITCH__) || defined(FLYCAST_MALI_G52)
 		IconButton exitBtn(ICON_FA_POWER_OFF, T("Exit"));
 		ImGui::SameLine(ImGui::GetContentRegionMax().x - settingsBtn.width()
 				- ImGui::GetStyle().ItemSpacing.x - exitBtn.width());
+#ifdef FLYCAST_MALI_G52
+		// Keep the first controller action on Settings, away from Exit.
+		ImGui::PushItemFlag(ImGuiItemFlags_NoNavDefaultFocus, true);
+#endif
 		if (exitBtn.realize())
 			dc_exit();
+#ifdef FLYCAST_MALI_G52
+		ImGui::PopItemFlag();
+#endif
 		ImGui::SameLine();
 #else
 		ImGui::SameLine(ImGui::GetContentRegionMax().x - settingsBtn.width());
@@ -1405,7 +1447,14 @@ void gui_display_ui()
 	ImguiFileTexture::resetLoadCount();
 
 	if (gui_state == GuiState::Closed)
+	{
+#ifdef __ANDROID__
+		// Prepare known pipelines on the graphics thread before audio starts.
+		if (renderer != nullptr)
+			renderer->warmGamePipelines();
+#endif
 		emu.start();
+	}
 }
 
 static u64 LastFPSTime;
@@ -1642,6 +1691,9 @@ void gui_togglePause()
 void gui_setState(GuiState newState)
 {
 	gui_state = newState;
+#ifdef FLYCAST_MALI_G52
+	cabinet::menuInput.setOpen(newState != GuiState::Closed);
+#endif
 	if (newState == GuiState::Closed)
 	{
 		// If the game isn't rendering any frame, these flags won't be updated and keyboard/mouse input will be ignored.

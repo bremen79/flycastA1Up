@@ -1,3 +1,5 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
+#include "cabinet_input.h"
 /*
 	Copyright 2019 flyinghead
 
@@ -90,6 +92,10 @@ bool GamepadDevice::handleButtonInput(int port, DreamcastKey key, bool pressed)
 			kcode[port] &= ~key;
 		else
 			kcode[port] |= key;
+#ifdef __ANDROID__
+		if (port == 0 && pressed)
+			cabinet::press(key);
+#endif
 #ifdef TEST_AUTOMATION
 		if (record_input != NULL)
 			fprintf(record_input, "%ld button %x %04x\n", sh4_sched_now64(), port, kcode[port]);
@@ -248,8 +254,10 @@ bool GamepadDevice::gamepad_btn_input(u32 code, bool pressed)
 	const InputMapping::InputDef inputDef = InputMapping::InputDef::from_button(code);
 
 	// When detecting input for button mapping
-	if (_input_detected != nullptr && getTimeMs() >= _detection_start_time)
+	if (_input_detected != nullptr)
 	{
+		if (getTimeMs() < _detection_start_time)
+			return true;
 		if (pressed)
 		{
 			// Button pressed - add to mapping and tracking

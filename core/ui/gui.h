@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
 	Copyright 2019 flyinghead
 
@@ -74,6 +75,7 @@ enum class GuiState {
 extern GuiState gui_state;
 
 void gui_setState(GuiState newState);
+bool gui_menuBackPressed();
 
 static inline bool gui_is_open()
 {

@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
 	Copyright 2025 flyinghead
 
@@ -94,8 +95,10 @@ static void gui_settings_advanced()
     header(T("Other"));
     {
     	OptionCheckbox(T("HLE BIOS"), config::UseReios, T("Force high-level BIOS emulation"));
+#ifndef FLYCAST_MALI_G52
         OptionCheckbox(T("Multi-threaded emulation"), config::ThreadedRendering,
         		T("Run the emulated CPU and GPU on different threads"));
+#endif
 #if !defined(__ANDROID) && !defined(GDB_SERVER)
         OptionCheckbox(T("Serial Console"), config::SerialConsole,
         		T("Dump the Dreamcast serial console to stdout"));
@@ -214,7 +217,7 @@ void gui_display_settings()
     		| ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse);
 	ImVec2 normal_padding = ImGui::GetStyle().FramePadding;
 
-    if (ImGui::Button(T("Done"), ScaledVec2(100, 30)))
+    if (ImGui::Button(T("Done"), ScaledVec2(100, 30)) || gui_menuBackPressed())
     {
     	if (uiUserScaleUpdated)
     	{
