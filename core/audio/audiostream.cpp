@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 #include "audiostream.h"
 #include "cfg/option.h"
 #include "emulator.h"
@@ -8,6 +9,9 @@ struct SoundFrame { s16 l; s16 r; };
 
 static SoundFrame Buffer[SAMPLE_COUNT];
 static u32 writePtr;  // next sample index
+#ifdef FLYCAST_MALI_G52
+unsigned untilPcmSubmit() { return SAMPLE_COUNT - 1 - writePtr; }
+#endif
 
 static AudioBackend *currentBackend;
 std::vector<AudioBackend *> *AudioBackend::backends;
@@ -66,6 +70,12 @@ void InitAudio()
 	registerForEvents();
 	TermAudio();
 
+#ifdef FLYCAST_MALI_G52
+	// Ignore legacy global and per-game driver preferences.
+	currentBackend = AudioBackend::getBackend("Oboe");
+	if (currentBackend && !currentBackend->init())
+		currentBackend = nullptr;
+#else
 	std::string slug = config::AudioBackend;
 	currentBackend = AudioBackend::getBackend(slug);
 	if (currentBackend == nullptr && slug != "auto")
@@ -90,6 +100,7 @@ void InitAudio()
 		}
 	}
 
+#endif
 	if (currentBackend == nullptr)
 	{
 		WARN_LOG(AUDIO, "Running without audio!");

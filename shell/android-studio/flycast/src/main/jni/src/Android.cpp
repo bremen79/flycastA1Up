@@ -1,6 +1,6 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 #include "types.h"
 #include "hw/naomi/naomi_cart.h"
-#include "audio/audiostream.h"
 #include "imgread/common.h"
 #include "ui/gui.h"
 #include "rend/osd.h"
@@ -236,29 +236,8 @@ extern "C" JNIEXPORT void JNICALL Java_com_flycast_emulator_emu_JNIdc_setGameUri
 			gui_stop_game();
 		}
 		std::string path = fileName.substr(0, 7) == "file://" ? fileName.substr(7) : fileName;
-		gui_start_game(fileName);
+		gui_start_game(path);
 	}
-}
-
-//stuff for microphone
-jobject sipemu;
-jmethodID getmicdata;
-jmethodID startRecordingMid;
-jmethodID stopRecordingMid;
-
-//stuff for audio
-jni::ShortArray jsamples;
-jmethodID writeBufferMid;
-jmethodID audioInitMid;
-jmethodID audioTermMid;
-static jobject g_audioBackend;
-
-extern "C" JNIEXPORT void JNICALL Java_com_flycast_emulator_emu_JNIdc_setupMic(JNIEnv *env,jobject obj,jobject sip)
-{
-    sipemu = env->NewGlobalRef(sip);
-    getmicdata = env->GetMethodID(env->GetObjectClass(sipemu),"getData","(I)[B");
-    startRecordingMid = env->GetMethodID(env->GetObjectClass(sipemu),"startRecording","(I)V");
-    stopRecordingMid = env->GetMethodID(env->GetObjectClass(sipemu),"stopRecording","()V");
 }
 
 static void *savestateThreadFunc(void *)
@@ -403,74 +382,6 @@ extern "C" JNIEXPORT void JNICALL Java_com_flycast_emulator_emu_JNIdc_postRestor
 		config::TexturePath.get().clear();
 		config::Settings::instance().save();
 	}
-}
-
-// Audio Stuff
-class AndroidAudioBackend : AudioBackend
-{
-public:
-	AndroidAudioBackend()
-		: AudioBackend("android", "Android Audio") {}
-
-	u32 push(const void* frame, u32 amt, bool wait) override
-	{
-		jsamples.setData((short *)frame, 0, amt * 2);
-		return jni::env()->CallIntMethod(g_audioBackend, writeBufferMid, (jshortArray)jsamples, wait);
-	}
-
-	bool init() override
-	{
-		jint bufferSize = config::AutoLatency ? 0 : config::AudioBufferSize;
-		return jni::env()->CallBooleanMethod(g_audioBackend, audioInitMid, bufferSize);
-	}
-
-	void term() override
-	{
-		jni::env()->CallVoidMethod(g_audioBackend, audioTermMid);
-	}
-
-	bool initRecord(u32 sampling_freq) override
-	{
-		if (sipemu == nullptr)
-			return false;
-		jni::env()->CallVoidMethod(sipemu, startRecordingMid, sampling_freq);
-		return true;
-	}
-
-	void termRecord() override
-	{
-		jni::env()->CallVoidMethod(sipemu, stopRecordingMid);
-	}
-
-	u32 record(void *buffer, u32 samples) override
-	{
-		jni::ByteArray jdata = jni::env()->CallObjectMethod(sipemu, getmicdata, samples);
-		if (jdata.size() == 0)
-			return 0;
-		samples = std::min(samples, (u32)jdata.size() / 2);
-		jdata.getData((u8 *)buffer, 0, samples * 2);
-
-		return samples;
-	}
-};
-static AndroidAudioBackend androidAudioBackend;
-
-extern "C" JNIEXPORT void JNICALL Java_com_flycast_emulator_emu_AudioBackend_setInstance(JNIEnv *env, jobject obj, jobject instance)
-{
-    if (g_audioBackend != nullptr)
-        env->DeleteGlobalRef(g_audioBackend);
-    if (instance == nullptr) {
-        g_audioBackend = nullptr;
-        jsamples = {};
-    }
-    else {
-        g_audioBackend = env->NewGlobalRef(instance);
-        writeBufferMid = env->GetMethodID(env->GetObjectClass(g_audioBackend), "writeBuffer", "([SZ)I");
-        audioInitMid = env->GetMethodID(env->GetObjectClass(g_audioBackend), "init", "(I)Z");
-        audioTermMid = env->GetMethodID(env->GetObjectClass(g_audioBackend), "term", "()V");
-        if (jsamples.isNull())
-            jsamples = jni::ShortArray(SAMPLE_COUNT * 2).globalRef<jni::ShortArray>();
-    }
 }
 
 [[noreturn]] void os_DebugBreak()

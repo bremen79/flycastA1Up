@@ -1,3 +1,5 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
+#include "cabinet.h"
 /*
 	Copyright 2021 flyinghead
 
@@ -30,6 +32,11 @@
 class OboeBackend : AudioBackend
 {
 	RingBuffer ringBuffer;
+#ifdef __ANDROID__
+	std::shared_ptr<oboe::AudioStream> pendingStart;
+	std::atomic<u32> primeFrames{0};
+	std::atomic<unsigned> lastCallbackUs{0};
+#endif
 	cResetEvent pushWait;
 
 	std::shared_ptr<oboe::AudioStream> stream;
@@ -42,9 +49,15 @@ class OboeBackend : AudioBackend
 
 		oboe::DataCallbackResult onAudioReady(oboe::AudioStream *audioStream, void *audioData, int32_t numFrames) override
 		{
+#ifdef __ANDROID__
+			backend->lastCallbackUs.store(unsigned(cabinet::micros()), std::memory_order_relaxed);
+#endif
+			CAB_ADD(requested, numFrames);
 			if (!backend->ringBuffer.read((u8 *)audioData, numFrames * 4))
-				// underrun
+			{
+				CAB_ADD(silent, numFrames);
 				memset(audioData, 0, numFrames * 4);
+			}
 			backend->pushWait.Set();
 
 			return oboe::DataCallbackResult::Continue;
@@ -117,7 +130,28 @@ public:
 			}
 		}
 
-		stream->requestStart();
+#ifdef __ANDROID__
+		// Let the initial compilation burst finish before starting playback.
+		// Small latency configurations must start immediately to avoid a full ring.
+		const bool prefill = config::AudioBufferSize >= 8 * SAMPLE_COUNT && config::LimitFPS;
+		u32 startFrames = 8 * SAMPLE_COUNT;
+		// On the cabinet, AAudio can drain eight callbacks immediately.
+		// Keep two hardware bursts and build a reserve in the existing ring.
+		const int burst = stream->getFramesPerBurst();
+		if (prefill && stream->getAudioApi() == oboe::AudioApi::AAudio
+				&& burst == 960 && stream->getBufferSizeInFrames() > 2 * burst
+				&& config::AudioBufferSize >= 11 * SAMPLE_COUNT)
+		{
+			auto size = stream->setBufferSizeInFrames(2 * burst);
+			if (size && size.value() == 2 * burst)
+				startFrames = 11 * SAMPLE_COUNT;
+		}
+		if (prefill)
+			std::atomic_store(&pendingStart, stream);
+		primeFrames.store(prefill ? startFrames : 0);
+		if (!prefill)
+#endif
+			stream->requestStart();
 		NOTICE_LOG(AUDIO, "Oboe driver started. stream capacity: %d frames, size: %d frames, frames/callback: %d, frames/burst: %d",
 				stream->getBufferCapacityInFrames(), stream->getBufferSizeInFrames(),
 				stream->getFramesPerCallback(), stream->getFramesPerBurst());
@@ -128,6 +162,10 @@ public:
 	void term() override
 	{
 		NOTICE_LOG(AUDIO, "Oboe driver stopping");
+#ifdef __ANDROID__
+		primeFrames.store(0);
+		std::atomic_store(&pendingStart, std::shared_ptr<oboe::AudioStream>{});
+#endif
 		if (stream != nullptr)
 		{
 			// Don't let the AudioErrorCallback term/reinit while we are stopping
@@ -145,12 +183,37 @@ public:
 	{
 		while (!ringBuffer.write((const u8 *)frame, samples * 4) && wait)
 		{
+			CAB_TIME(audioWaitUs);
 			if (!pushWait.Wait(200)) {
 				WARN_LOG(AUDIO, "Oboe wait timeout");
 				return 0;
 			}
 		}
 
+#ifdef __ANDROID__
+		const u32 queued = ringBuffer.queuedBytes() / 4;
+		const u32 target = primeFrames.load(std::memory_order_relaxed);
+		if (target && queued >= target && primeFrames.exchange(0))
+		{
+			auto pending = std::atomic_exchange(&pendingStart, std::shared_ptr<oboe::AudioStream>{});
+			if (pending && pending->requestStart() != oboe::Result::OK)
+			{
+				WARN_LOG(AUDIO, "Oboe playback start failed");
+				return 0;
+			}
+		}
+		// AAudio may request several packets in a burst. Account for up to
+		// two packets consumed since the last callback before sleeping.
+		bool ahead = wait && queued >= target && queued >= 9 * SAMPLE_COUNT;
+		if (ahead)
+		{
+			const unsigned last = lastCallbackUs.load(std::memory_order_relaxed);
+			const unsigned elapsed = unsigned(cabinet::micros()) - last;
+			const unsigned due = std::min(elapsed, 23000u) * 441 / 10000;
+			ahead = queued >= 9 * SAMPLE_COUNT + due;
+		}
+		cabinet::audioAhead.store(ahead, std::memory_order_relaxed);
+#endif
 		return 1;
 	}
 

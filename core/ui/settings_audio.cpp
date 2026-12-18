@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
 	Copyright 2025 flyinghead
 
@@ -30,6 +31,7 @@ void gui_settings_audio()
 	{
 		config::AudioVolume.calcDbPower();
 	};
+#ifndef FLYCAST_MALI_G52
 #ifdef __ANDROID__
 	if (config::AudioBackend.get() == "auto" || config::AudioBackend.get() == "android")
 		OptionCheckbox(T("Automatic Latency"), config::AutoLatency,
@@ -37,14 +39,16 @@ void gui_settings_audio()
 #endif
     if (!config::AutoLatency
     		|| (config::AudioBackend.get() != "auto" && config::AudioBackend.get() != "android"))
-    {
+#endif
+	{
 		int latency = (int)roundf(config::AudioBufferSize * 1000.f / 44100.f);
-		ImGui::SliderInt(T("Latency"), &latency, 12, 512, "%d ms");
-		config::AudioBufferSize = (int)roundf(latency * 44100.f / 1000.f);
+		if (ImGui::SliderInt(T("Latency"), &latency, 12, 512, "%d ms"))
+			config::AudioBufferSize = (int)roundf(latency * 44100.f / 1000.f);
 		ImGui::SameLine();
-		ShowHelpMarker(T("Sets the maximum audio latency. Not supported by all audio drivers."));
-    }
+		ShowHelpMarker(T("Sets the maximum audio latency."));
+	}
 
+#ifndef FLYCAST_MALI_G52
 	AudioBackend *backend = nullptr;
 	std::string backend_name = config::AudioBackend;
 	if (backend_name != "auto")
@@ -129,4 +133,5 @@ void gui_settings_audio()
 			options++;
 		}
 	}
+#endif
 }

@@ -1,9 +1,9 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 package com.flycast.emulator.emu;
 
 import android.view.Surface;
 
 import com.flycast.emulator.Emulator;
-import com.flycast.emulator.periph.SipEmulator;
 
 public final class JNIdc
 {
@@ -19,7 +19,6 @@ public final class JNIdc
 
 	public static native void rendinitNative(Surface surface, int w, int h);
 
-	public static native void setupMic(SipEmulator sip);
 
 	public static native void screenCharacteristics(float screenDpi, float refreshRate);
 	public static native void guiOpenSettings();

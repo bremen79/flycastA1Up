@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 package com.flycast.emulator;
 
 import android.Manifest;
@@ -28,11 +29,9 @@ import androidx.annotation.Nullable;
 import androidx.core.app.ActivityCompat;
 
 import com.flycast.emulator.config.Config;
-import com.flycast.emulator.emu.AudioBackend;
 import com.flycast.emulator.emu.HttpClient;
 import com.flycast.emulator.emu.JNIdc;
 import com.flycast.emulator.periph.InputDeviceManager;
-import com.flycast.emulator.periph.SipEmulator;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -50,7 +49,6 @@ public abstract class BaseGLActivity extends Activity implements ActivityCompat.
     private static final int AUDIO_PERM_REQUEST = 1002;
 
     protected SharedPreferences prefs;
-    private AudioBackend audioBackend;
     protected Handler handler = new Handler();
     private boolean audioPermissionRequested = false;
     private boolean storagePermissionGranted = false;
@@ -133,7 +131,6 @@ public abstract class BaseGLActivity extends Activity implements ActivityCompat.
         Log.i("flycast", "Initializing input devices");
         InputDeviceManager.getInstance().startListening(getApplicationContext());
         register(this);
-        audioBackend = new AudioBackend();
         onConfigurationChanged(getResources().getConfiguration());
 
         // Back button handling on Android 13+
@@ -210,8 +207,6 @@ public abstract class BaseGLActivity extends Activity implements ActivityCompat.
         paused = true;
         InputDeviceManager.getInstance().stopListening();
         register(null);
-        if (audioBackend != null)
-            audioBackend.release();
         Emulator.setCurrentActivity(null);
         stopEmulator();
     }
@@ -420,8 +415,6 @@ public abstract class BaseGLActivity extends Activity implements ActivityCompat.
         if (requestCode == AUDIO_PERM_REQUEST && permissions.length > 0
                 && Manifest.permission.RECORD_AUDIO .equals(permissions[0]) && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
             Log.i("flycast", "Record audio permission granted");
-            SipEmulator sip = new SipEmulator();
-            JNIdc.setupMic(sip);
         }
         else if (requestCode == STORAGE_PERM_REQUEST) {
             Log.i("flycast", "External storage permission granted");
