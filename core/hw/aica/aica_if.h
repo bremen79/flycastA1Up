@@ -1,9 +1,13 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 #pragma once
 #include "types.h"
 #include "stdclass.h"
 
 namespace aica
 {
+#ifdef FLYCAST_MALI_G52
+void joinAudio();
+#endif
 
 extern RamRegion aica_ram;
 u32 GetRTC_now();

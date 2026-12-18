@@ -1,3 +1,9 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
+#ifdef FLYCAST_MALI_G52
+#include "delayed_samples.h"
+#include "hw/pvr/shared_geometry.h"
+unsigned untilPcmSubmit();
+#endif
 #include "aica.h"
 #include "aica_if.h"
 #include "aica_mem.h"
@@ -14,6 +20,72 @@ namespace aica
 #define SH4_IRQ_BIT (1 << (holly_SPU_IRQ & 31))
 
 std::deque<u8> midiSendBuffer;
+#ifdef FLYCAST_MALI_G52
+
+// A single emulation producer and a single AICA owner. A run stops
+// strictly before any backend submission or CDDA sector request.
+struct SoundOwner {
+	bool deferred = false;
+	bool pending = false;
+	void advance(unsigned count)
+	{
+		deferred = true;
+		while (count--)
+			arm::runSample();
+		deferred = false;
+	}
+};
+static SoundOwner owner;
+static std::unique_ptr<DelayedSamples<SoundOwner>> lane;
+static unsigned allowance;
+static bool outstanding;
+namespace sgc { unsigned untilSector(); }
+void joinAudio()
+{
+	if (!outstanding)
+		return;
+	lane->drain();
+	outstanding = false;
+	allowance = 0;
+	if (owner.pending != bool(SB_ISTEXT & SH4_IRQ_BIT))
+	{
+		if (owner.pending)
+			asic_RaiseInterrupt(holly_SPU_IRQ);
+		else
+			asic_CancelInterrupt(holly_SPU_IRQ);
+	}
+}
+
+static void sampleTick()
+{
+	const bool masked = ((SB_IML2EXT | SB_IML4EXT | SB_IML6EXT) & SH4_IRQ_BIT) == 0;
+	if (!masked || !shared_geometry::nativeMali() || (!settings.platform.isNaomi() && !settings.platform.isConsole()) || config::GGPOEnable || settings.network.online
+			|| config::DSPEnabled || settings.input.fastForwardMode || settings.aica.muteAudio)
+	{
+		joinAudio();
+		arm::runSample();
+		return;
+	}
+	if (!allowance)
+	{
+		joinAudio();
+		// Only a device boundary needs a full join. The queue separately
+		// limits outstanding work to 64, including any group in progress.
+		allowance = std::min(sgc::untilSector(), ::untilPcmSubmit());
+		if (!allowance)
+		{
+			arm::runSample();
+			return;
+		}
+		if (!lane)
+			lane = std::make_unique<DelayedSamples<SoundOwner>>(owner);
+	}
+	outstanding = true;
+	lane->tick();
+	if (!--allowance)
+		joinAudio();
+}
+#endif
 
 //Interrupts
 //arm side
@@ -65,6 +137,13 @@ static void update_arm_interrupts()
 static bool UpdateSh4Ints()
 {
 	u32 p_ints = MCIEB->full & MCIPD->full;
+#ifdef FLYCAST_MALI_G52
+	if (owner.deferred)
+	{
+		owner.pending = p_ints != 0;
+		return owner.pending;
+	}
+#endif
 	if (p_ints)
 	{
 		if ((SB_ISTEXT & SH4_IRQ_BIT) == 0)
@@ -86,7 +165,11 @@ constexpr int AICA_TICK = 4535;		// 44.1 KHz
 
 static int AicaUpdate(int tag, int cycles, int jitter, void *arg)
 {
-	arm::run(1);
+#ifdef FLYCAST_MALI_G52
+	sampleTick();
+#else
+	arm::runSample();
+#endif
 
 	return AICA_TICK;
 }
@@ -238,6 +321,9 @@ template void writeTimerAndIntReg<>(u32 reg, u32 data);
 
 void midiSend(u8 data)
 {
+#ifdef FLYCAST_MALI_G52
+	joinAudio();
+#endif
 	midiSendBuffer.push_back(data);
 	SCIPD->MIDI_IN = 1;
 	update_arm_interrupts();
@@ -258,6 +344,9 @@ void init()
 
 void reset(bool hard)
 {
+#ifdef FLYCAST_MALI_G52
+	joinAudio();
+#endif
 	if (hard)
 	{
 		initMem();
@@ -273,6 +362,10 @@ void reset(bool hard)
 
 void term()
 {
+#ifdef FLYCAST_MALI_G52
+	joinAudio();
+	lane.reset();
+#endif
 	arm::term();
 	sgc::term();
 	termMem();

@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
 	Dreamcast 'area 0' emulation
 	Pretty much all peripheral registers are mapped here
@@ -113,7 +114,12 @@ T DYNACALL ReadMem_area0(u32 paddr)
 		}
 		// AICA sound registers
 		if (addr >= 0x00700000 && addr <= 0x00707FFF)
+		{
+#ifdef FLYCAST_MALI_G52
+			aica::joinAudio();
+#endif
 			return aica::readAicaReg<T>(addr);
+		}
 		// AICA RTC registers
 		if (addr >= 0x00710000 && addr <= 0x0071000B)
 			return aica::readRtcReg<T>(addr);
@@ -124,6 +130,9 @@ T DYNACALL ReadMem_area0(u32 paddr)
 	case 6:
 	case 7:
 		// AICA ram
+#ifdef FLYCAST_MALI_G52
+		aica::joinAudio();
+#endif
 		return ReadMemArr<T>(&aica::aica_ram[0], addr & ARAM_MASK);
 
 	default:
@@ -227,6 +236,9 @@ void DYNACALL WriteMem_area0(u32 paddr, T data)
 		// AICA sound registers
 		if (addr >= 0x00700000 && addr <= 0x00707FFF)
 		{
+#ifdef FLYCAST_MALI_G52
+			aica::joinAudio();
+#endif
 			aica::writeAicaReg(addr, data);
 			return;
 		}
@@ -242,6 +254,9 @@ void DYNACALL WriteMem_area0(u32 paddr, T data)
 	case 6:
 	case 7:
 		// AICA ram
+#ifdef FLYCAST_MALI_G52
+		aica::joinAudio();
+#endif
 		WriteMemArr(&aica::aica_ram[0], addr & ARAM_MASK, data);
 		return;
 

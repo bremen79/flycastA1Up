@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
 	This file is part of reicast.
 
@@ -19,6 +20,7 @@
  */
 
 #include "sgc_if.h"
+#include "log/BitSet.h"
 #include "aica.h"
 #include "aica_if.h"
 #include "aica_mem.h"
@@ -30,6 +32,10 @@
 
 #include <algorithm>
 #include <cmath>
+
+#if defined(__ANDROID__) && defined(__arm__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 #undef FAR
 
@@ -99,12 +105,6 @@ static constexpr s32 adpcm_qs[8] =
 {
 	0x0e6, 0x0e6, 0x0e6, 0x0e6, 0x133, 0x199, 0x200, 0x266,
 };
-//x.3 format
-static constexpr s32 adpcm_scale[8] =
-{
-	1, 3, 5, 7, 9, 11, 13, 15,
-};
-
 static const s32 qtable[32] = {
 	 2048,  1536,  1024,   512,
 	    0,  -256,  -512,  -768,
@@ -416,6 +416,15 @@ enum PCMSType
 struct ChannelEx
 {
 	static ChannelEx Chans[64];
+	// Two native words on ARMv7. Iterators snapshot the bits, so a channel
+	// can disable itself during its final sample without invalidating the loop.
+	inline static BitSet32 active[2];
+
+	void setEnabled(bool on)
+	{
+		enabled = on;
+		active[ChannelNumber / 32][ChannelNumber % 32] = on;
+	}
 
 	ChannelCommonData* ccd;
 
@@ -439,6 +448,10 @@ struct ChannelEx
 	{
 		//used in adpcm decoding
 		s32 last_quant;
+		// s1 is already decoded for interpolation. The matching quantizer
+		// is derived state, so invalidate this cache on reset and restore.
+		s32 next_quant;
+		int next_nibble;
 		// Saved quantization and previous sample used in PCMS mode 2 (yamaha ADPCM)
 		s32 loopstart_quant;
 		SampleType loopstart_prev_sample;
@@ -446,6 +459,7 @@ struct ChannelEx
 
 		void Reset(ChannelEx* ch)
 		{
+			next_nibble = -1;
 			last_quant = 127;
 			loopstart_quant = 0;
 			loopstart_prev_sample = 0;
@@ -465,7 +479,6 @@ struct ChannelEx
 		SampleType* DSPOut;
 	} VolMix;
 	
-	void (ChannelEx::*StepAEG)();
 	void (ChannelEx::*StepFEG)();
 	void (ChannelEx::*StepStream)();
 	void (ChannelEx::*StepStreamInitial)();
@@ -563,7 +576,6 @@ struct ChannelEx
 
 	static void (ChannelEx::*STREAM_STEP_LUT[5][2][2])();
 	static void (ChannelEx::*STREAM_INITAL_STEP_LUT[5])();
-	static void (ChannelEx::*AEG_STEP_LUT[4])();
 	static void (ChannelEx::*FEG_STEP_LUT[4])();
 
 	template<PCMSType PCMS, bool Last>
@@ -594,7 +606,7 @@ struct ChannelEx
 
 	void disable()
 	{
-		enabled = false;
+		setEnabled(false);
 		SetAegState(EG_Release);
 		AEG.SetValue(0x3FF);
 		CA = 0;
@@ -602,7 +614,7 @@ struct ChannelEx
 
 	void enable()
 	{
-		enabled = true;
+		setEnabled(true);
 	}
 
 	SampleType InterpolateSample()
@@ -656,10 +668,9 @@ struct ChannelEx
 		//Volume & Mixer processing
 		//All attenuations are added together then applied and mixed :)
 
-		//offset is up to 511
-		//*Att is up to 511
-		//logtable handles up to 1024, anything >=255 is mute
-
+		// The table is zero from 255 onward. The envelope contributes
+		// at most 255 and TL, send and pan add at most 3 * 255. Even
+		// the fully attenuated index (1020) fits without per-output clamps.
 		u32 ofsatt;
 		if (ccd->VOFF == 1)
 		{
@@ -670,17 +681,22 @@ struct ChannelEx
 			ofsatt = lfo.alfo + (AEG.GetValue() >> 2);
 			ofsatt = std::min(ofsatt, (u32)255); // make sure it never gets more 255 -- it can happen with some alfo/aeg combinations
 		}
-		u32 const max_att = ((16 << 4) - 1) - ofsatt;
-		
-		s32* logtable = ofsatt + tl_lut;
-
-		u32 dl = std::min(VolMix.DLAtt, max_att);
-		u32 dr = std::min(VolMix.DRAtt, max_att);
-		u32 ds = std::min(VolMix.DSPAtt, max_att);
-
-		oLeft = FPMul<s64>(sample, logtable[dl], 19);	// 16 bits
-		oRight = FPMul<s64>(sample, logtable[dr], 19);	// 16 bits
-		oDsp = FPMul<s64>(sample, logtable[ds], 15);	// 20 bits
+		const s32 *logtable = tl_lut + ofsatt;
+#if defined(__ANDROID__) && defined(__arm__) && defined(__ARM_NEON)
+		// Interpolation and the filter both stay in signed 20-bit range.
+		// Doubling multiply-high shifts by 31, so scaling the sample by
+		// 2^12 gives the stereo shift of 19. DSP needs four fewer bits.
+		const int32x4_t gain = {logtable[VolMix.DLAtt], logtable[VolMix.DRAtt],
+				logtable[VolMix.DSPAtt] * 16, 0};
+		const auto result = vqdmulhq_n_s32(gain, sample * 4096);
+		oLeft = vgetq_lane_s32(result, 0);
+		oRight = vgetq_lane_s32(result, 1);
+		oDsp = vgetq_lane_s32(result, 2);
+#else
+		oLeft = FPMul<s64>(sample, logtable[VolMix.DLAtt], 19);
+		oRight = FPMul<s64>(sample, logtable[VolMix.DRAtt], 19);
+		oDsp = FPMul<s64>(sample, logtable[VolMix.DSPAtt], 15);
+#endif
 
 		clip_verify((s16)oLeft == oLeft);
 		clip_verify((s16)oRight == oRight);
@@ -689,11 +705,21 @@ struct ChannelEx
 		clip_verify((s64)sample * oRight >= 0);
 		clip_verify((s64)sample * oDsp >= 0);
 
-		(this->*StepAEG)();
+		switch (AEG.state)
+		{
+		case EG_Attack: AegStep<EG_Attack>(); break;
+		case EG_Decay1: AegStep<EG_Decay1>(); break;
+		case EG_Decay2: AegStep<EG_Decay2>(); break;
+		case EG_Release: AegStep<EG_Release>(); break;
+		}
 		if (enabled)
 		{
-			(this->*StepFEG)();
-			(this->*StepStream)();
+			if (FEG.active)
+				(this->*StepFEG)();
+			// Fractional advances reuse the current decoded sample pair.
+			step.full += FPMul(update_rate, lfo.plfo_step.full, 10);
+			if (step.ip != 0)
+				(this->*StepStream)();
 			lfo.Step();
 		}
 		return true;
@@ -715,13 +741,14 @@ struct ChannelEx
 
 	static void StepAll(SampleType& mixl, SampleType& mixr)
 	{
-		for (ChannelEx& channel : Chans)
-			channel.Step(mixl, mixr);
+		for (int i : active[0])
+			Chans[i].Step(mixl, mixr);
+		for (int i : active[1])
+			Chans[32 + i].Step(mixl, mixr);
 	}
 
 	void SetAegState(EGState newstate)
 	{
-		StepAEG = AEG_STEP_LUT[newstate];
 		AEG.state = newstate;
 		if (newstate == EG_Release)
 			ccd->KYONB = 0;
@@ -1033,19 +1060,18 @@ struct ChannelEx
 
 void (ChannelEx::*ChannelEx::STREAM_STEP_LUT[5][2][2])();
 void (ChannelEx::*ChannelEx::STREAM_INITAL_STEP_LUT[5])();
-void (ChannelEx::*ChannelEx::AEG_STEP_LUT[4])();
 void (ChannelEx::*ChannelEx::FEG_STEP_LUT[4])();
 void (ChannelEx::Lfo::*ChannelEx::Lfo::ALFOWS_CALC[4])();
 void (ChannelEx::Lfo::*ChannelEx::Lfo::PLFOWS_CALC[4])();
 
-static SampleType DecodeADPCM(u32 sample, s32 prev, s32& quant)
+static inline SampleType DecodeADPCM(u32 sample, s32 prev, s32& quant)
 {
 	s32 sign = 1 - 2 * (sample / 8);
 
 	u32 data = sample & 7;
 
 	/*(1 - 2 * L4) * (L3 + L2/2 +L1/4 + 1/8) * quantized width (Dn) + decode value (Xn - 1) */
-	SampleType rv = (quant * adpcm_scale[data]) >> 3;
+	SampleType rv = (quant * (2 * s32(data) + 1)) >> 3;
 	if (rv > 0x7FFF)
 		rv = 0x7FFF;
 	rv = sign * rv + prev;
@@ -1074,6 +1100,8 @@ void ChannelEx::StepDecodeSample(u32 CA)
 		next_addr = loop.LSA;
 
 	SampleType s0, s1;
+	if constexpr (PCMS != ADPCM && PCMS != ADPCM_STREAM)
+		adpcm.next_nibble = -1;
 	switch(PCMS)
 	{
 	case NOISE:
@@ -1099,7 +1127,8 @@ void ChannelEx::StepDecodeSample(u32 CA)
 	case ADPCM_STREAM:
 		{
 			u8 ad1 = readAicaRam<u8>(SA + (CA >> 1));
-			u8 ad2 = readAicaRam<u8>(SA + (next_addr >> 1));
+			u8 ad2 = (CA >> 1) == (next_addr >> 1) ? ad1
+					: readAicaRam<u8>(SA + (next_addr >> 1));
 
 			ad1 >>= (CA & 1) * 4;
 			ad2 >>= (next_addr & 1) * 4;
@@ -1122,7 +1151,15 @@ void ChannelEx::StepDecodeSample(u32 CA)
 					this->s0 = adpcm.loopstart_prev_sample;
 				}
 			}
-			s0 = DecodeADPCM(ad1, this->s0, q);
+			// Re-read the nibble because audio RAM can change. Loop entry
+			// may replace both predictor inputs, so decode it unconditionally.
+			if (CA != loop.LSA && adpcm.next_nibble == ad1)
+			{
+				s0 = this->s1;
+				q = adpcm.next_quant;
+			}
+			else
+				s0 = DecodeADPCM(ad1, this->s0, q);
 			adpcm.last_quant = q;
 			if constexpr (Last)
 			{
@@ -1133,8 +1170,11 @@ void ChannelEx::StepDecodeSample(u32 CA)
 					prev = adpcm.loopstart_prev_sample;
 				}
 				s1 = DecodeADPCM(ad2, prev, q);
+				adpcm.next_quant = q;
+				adpcm.next_nibble = next_addr == loop.LSA ? -1 : ad2;
 			}
 			else {
+				adpcm.next_nibble = -1;
 				s1 = 0;
 			}
 		}
@@ -1148,7 +1188,6 @@ void ChannelEx::StepDecodeSample(u32 CA)
 template<PCMSType PCMS, bool LPCTL, bool LPSLNK>
 void ChannelEx::StreamStep()
 {
-	step.full += FPMul(update_rate, lfo.plfo_step.full, 10);
 	fp_22_10 sp = step;
 	step.ip = 0;
 
@@ -1414,10 +1453,6 @@ static void staticinitialise()
 	ChannelEx::STREAM_INITAL_STEP_LUT[ADPCM_STREAM] = &ChannelEx::StepDecodeSampleInitial<ADPCM_STREAM>;
 	ChannelEx::STREAM_INITAL_STEP_LUT[NOISE] = &ChannelEx::StepDecodeSampleInitial<NOISE>;
 
-	ChannelEx::AEG_STEP_LUT[EG_Attack] = &ChannelEx::AegStep<EG_Attack>;
-	ChannelEx::AEG_STEP_LUT[EG_Decay1] = &ChannelEx::AegStep<EG_Decay1>;
-	ChannelEx::AEG_STEP_LUT[EG_Decay2] = &ChannelEx::AegStep<EG_Decay2>;
-	ChannelEx::AEG_STEP_LUT[EG_Release] = &ChannelEx::AegStep<EG_Release>;
 
 	ChannelEx::FEG_STEP_LUT[EG_Attack] = &ChannelEx::FegStep<EG_Attack>;
 	ChannelEx::FEG_STEP_LUT[EG_Decay1] = &ChannelEx::FegStep<EG_Decay1>;
@@ -1542,12 +1577,21 @@ void ReadCommonReg(u32 reg,bool byte)
 
 void vmuBeep(int on, int period)
 {
+#ifdef FLYCAST_MALI_G52
+	// Finish samples preceding this Maple command with the old waveform.
+	// When muted by the VMU setting, the mixer never touches beep.
+	if (config::VmuSound)
+		joinAudio();
+#endif
 	beep.update(on, period);
 }
 
 constexpr int CDDA_SIZE = 2352 / 2;
 static s16 cdda_sector[CDDA_SIZE];
 static u32 cdda_index = CDDA_SIZE;
+#ifdef FLYCAST_MALI_G52
+unsigned untilSector() { return cdda_index >= CDDA_SIZE ? 0 : (CDDA_SIZE - cdda_index) / 2; }
+#endif
 
 void AICA_Sample()
 {
@@ -1682,6 +1726,7 @@ void deserialize(Deserializer& deser)
 		deser >> channel.s1;
 		deser >> channel.loop.looped;
 		channel.UpdateLoop();
+		channel.adpcm.next_nibble = -1;
 		deser >> channel.adpcm.last_quant;
 		deser >> channel.adpcm.loopstart_quant;
 		deser >> channel.adpcm.loopstart_prev_sample;
@@ -1714,7 +1759,9 @@ void deserialize(Deserializer& deser)
 		deser >> channel.lfo.counter;
 		deser >> channel.lfo.state;
 		channel.UpdateLFO(true);
-		deser >> channel.enabled;
+		bool enabled;
+		deser >> enabled;
+		channel.setEnabled(enabled);
 		channel.quiet = false;
 	}
 	beep.deserialize(deser);

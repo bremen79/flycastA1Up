@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
 	Copyright 2020 flyinghead
 
@@ -732,17 +733,14 @@ void *getMemOp(bool Load, bool Byte)
 
 // Run a timeslice of arm7
 
-void run(u32 samples)
+void runSample()
 {
-	for (u32 i = 0; i < samples; i++)
+	if (Arm7Enabled)
 	{
-		if (Arm7Enabled)
-		{
-			arm_Reg[CYCL_CNT].I += ARM_CYCLES_PER_SAMPLE;
-			arm_mainloop(arm_Reg, recompiler::EntryPoints);
-		}
-		timeStep();
+		arm_Reg[CYCL_CNT].I += ARM_CYCLES_PER_SAMPLE;
+		arm_mainloop(arm_Reg, recompiler::EntryPoints);
 	}
+	timeStep();
 }
 
 void avoidRaceCondition()

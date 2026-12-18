@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 #include "arm7.h"
 #include "arm_mem.h"
 #include "arm7_rec.h"
@@ -79,13 +80,10 @@ void avoidRaceCondition()
 	arm7ClockTicks = std::min(arm7ClockTicks, -50);
 }
 
-void run(u32 samples)
+void runSample()
 {
-	for (u32 i = 0; i < samples; i++)
-	{
-		runInterpreter(ARM_CYCLES_PER_SAMPLE);
-		timeStep();
-	}
+	runInterpreter(ARM_CYCLES_PER_SAMPLE);
+	timeStep();
 }
 #endif
 

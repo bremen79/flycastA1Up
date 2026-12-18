@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
 	System bus registers
 	This doesn't implement any functionality, only routing
@@ -178,6 +179,10 @@ static const char *regName(u32 addr)
 u32 sb_ReadMem(u32 addr)
 {
 	// All Holly accesses are 32-bit for now
+#ifdef FLYCAST_MALI_G52
+	if ((addr & 0x01fffff8) == SB_ISTNRM_addr)
+		aica::joinAudio();
+#endif
 	u32 rv = hollyRegs.read<u32>(addr);
 
 	if ((addr & 0xffffff) != 0x5f6c18) // SB_MDST
@@ -193,6 +198,11 @@ void sb_WriteMem(u32 addr, u32 data)
 			((addr >> 26) & 7) == 2 ? 'b' : (addr & 0x2000000) ? '1' : '0',
 					data);
 	// All Holly accesses are 32-bit for now
+#ifdef FLYCAST_MALI_G52
+	const u32 reg = addr & 0x01fffffc;
+	if (reg == SB_IML2EXT_addr || reg == SB_IML4EXT_addr || reg == SB_IML6EXT_addr)
+		aica::joinAudio();
+#endif
 	hollyRegs.write<u32>(addr, data);
 }
 

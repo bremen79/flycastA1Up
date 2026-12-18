@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 #pragma once
 #include "types.h"
 
@@ -7,7 +8,7 @@ namespace aica::arm
 void init();
 void term();
 void reset();
-void run(u32 samples);
+void runSample();
 void enable(bool enabled);
 // Called when the arm interrupts the SH4 to make sure it has enough cycles to finish what it's doing.
 void avoidRaceCondition();
