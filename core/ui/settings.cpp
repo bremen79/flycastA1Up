@@ -305,12 +305,14 @@ void gui_display_settings()
 			gui_settings_audio();
 			ImGui::EndTabItem();
 		}
+#ifndef FLYCAST_MALI_G52
 		if (beginTabItem(ICON_FA_WIFI, T("Network")))
 		{
 			ImguiStyleVar _(ImGuiStyleVar_FramePadding, normal_padding);
 			gui_settings_network();
 			ImGui::EndTabItem();
 		}
+#endif
 		if (beginTabItem(ICON_FA_MICROCHIP, T("Advanced")))
 		{
 			ImguiStyleVar _(ImGuiStyleVar_FramePadding, normal_padding);

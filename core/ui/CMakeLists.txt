@@ -22,7 +22,6 @@ if(NOT LIBRETRO)
             settings_audio.cpp
             settings_controls.cpp
             settings_general.cpp
-            settings_network.cpp
             settings_video.cpp
             boxart/arcade_scraper.h
             boxart/boxart.cpp
@@ -32,6 +31,10 @@ if(NOT LIBRETRO)
             boxart/pvrparser.h
             boxart/scraper.cpp
             boxart/scraper.h)
+
+    if(NOT FLYCAST_MALI_G52)
+        target_sources(${PROJECT_NAME} PRIVATE settings_network.cpp)
+    endif()
 
     if(USE_DISCORD)
         target_sources(${PROJECT_NAME} PRIVATE discord.cpp)
