@@ -698,12 +698,14 @@ bool BaseTextureCacheData::Update()
 	protectVRam();
 
 	UploadToGPU(upscaled_w, upscaled_h, (const u8 *)temp_tex_buffer, IsMipmapped(), mipmapped);
+#ifndef FLYCAST_MALI_G52
 	if (config::DumpTextures)
 	{
 		ComputeHash();
 		custom_texture.dumpTexture(this, upscaled_w, upscaled_h, temp_tex_buffer);
 		NOTICE_LOG(RENDERER, "Dumped texture %x.png. Old hash %x", texture_hash, old_texture_hash);
 	}
+#endif
 	PrintTextureName();
 	// Restore the original texture size if it was constrained to VRAM limits above
 	size = originalSize;

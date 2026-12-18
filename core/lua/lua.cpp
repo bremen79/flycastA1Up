@@ -160,8 +160,8 @@ CONFIG_ACCESSORS(MaxFilteredTextureSize)
 CONFIG_ACCESSORS(ExtraDepthScale)
 #ifndef FLYCAST_MALI_G52
 CONFIG_ACCESSORS(CustomTextures)
-#endif
 CONFIG_ACCESSORS(DumpTextures)
+#endif
 CONFIG_ACCESSORS(ScreenStretching)
 CONFIG_ACCESSORS(Fog)
 CONFIG_ACCESSORS(FloatVMUs)
@@ -201,6 +201,7 @@ CONFIG_ACCESSORS(UseReios)
 CONFIG_ACCESSORS(FastGDRomLoad)
 CONFIG_ACCESSORS(OpenGlChecks)
 
+#ifndef FLYCAST_MALI_G52
 // Network
 CONFIG_ACCESSORS(NetworkEnable)
 CONFIG_ACCESSORS(ActAsServer)
@@ -211,6 +212,7 @@ CONFIG_ACCESSORS(GGPOEnable)
 CONFIG_ACCESSORS(GGPODelay)
 CONFIG_ACCESSORS(NetworkStats)
 CONFIG_ACCESSORS(GGPOAnalogAxes)
+#endif
 
 // Maple devices
 
@@ -516,8 +518,8 @@ static void luaRegister(lua_State *L)
 					CONFIG_PROPERTY(ExtraDepthScale, float)
 #ifndef FLYCAST_MALI_G52
 					CONFIG_PROPERTY(CustomTextures, bool)
-#endif
 					CONFIG_PROPERTY(DumpTextures, bool)
+#endif
 					CONFIG_PROPERTY(ScreenStretching, int)
 					CONFIG_PROPERTY(Fog, bool)
 					CONFIG_PROPERTY(FloatVMUs, bool)
@@ -560,6 +562,7 @@ static void luaRegister(lua_State *L)
 					CONFIG_PROPERTY(OpenGlChecks, bool)
 				.endNamespace()
 
+#ifndef FLYCAST_MALI_G52
 				.beginNamespace("network")
 					CONFIG_PROPERTY(NetworkEnable, bool)
 					CONFIG_PROPERTY(ActAsServer, bool)
@@ -571,6 +574,7 @@ static void luaRegister(lua_State *L)
 					CONFIG_PROPERTY(NetworkStats, bool)
 					CONFIG_PROPERTY(GGPOAnalogAxes, int)
 				.endNamespace()
+#endif
 
 				.beginNamespace("maple")
 					.addFunction("getDeviceType", getMapleType)

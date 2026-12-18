@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
 	Originally based on nullDC: nullExtDev/modem.cpp
 
@@ -463,6 +464,10 @@ static int modem_sched_func(int tag, int cycles, int jitter, void *arg)
 				modem_regs.reg09.DATA = 1;
 				modem_regs.reg15.AUTO = 0;
 			}
+#ifdef FLYCAST_MALI_G52
+			// Report a failed negotiation instead of connecting to an absent transport.
+			validConfig = false;
+#endif
 			if (!validConfig)
 			{
 				modem_regs.ABCODE = 1;	// (fake) FED turned off while waiting to get into round trip delay estimate (RTDE)

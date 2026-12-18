@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
 	Copyright 2025 flyinghead
 
@@ -25,6 +26,15 @@
 namespace net::modbba
 {
 
+#ifdef FLYCAST_MALI_G52
+// Preserve the guest device and save-state layout without opening an online session.
+bool start() { return false; }
+void stop() {}
+void writeModem(u8) {}
+int readModem() { return -1; }
+int modemAvailable() { return 0; }
+void receiveEthFrame(const u8 *, u32) {}
+#else
 static Service *service;
 static bool usingDCNet;
 
@@ -64,5 +74,6 @@ void receiveEthFrame(const u8 *frame, u32 size) {
 	start();
 	service->receiveEthFrame(frame, size);
 }
+#endif
 
 }

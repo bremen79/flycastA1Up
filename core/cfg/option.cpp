@@ -85,9 +85,9 @@ Option<float> ExtraDepthScale("rend.ExtraDepthScale", 1.f);
 Option<bool> CustomTextures("rend.CustomTextures");
 Option<bool> PreloadCustomTextures("rend.PreloadCustomTextures");
 Option<bool> DumpReplacedTextures("rend.DumpReplacedTextures");
-#endif
 Option<bool> DumpTextures("rend.DumpTextures");
 Option<bool> DumpUniqueTextures("rend.DumpUniqueTextures");
+#endif
 Option<int> ScreenStretching("rend.ScreenStretching", 100);
 Option<bool> Fog("rend.Fog", true);
 Option<bool> FloatVMUs("rend.FloatVMUs");
@@ -178,7 +178,9 @@ Option<bool, false> DiscordPresence("DiscordPresence", true);
 #if defined(__ANDROID__) && !defined(LIBRETRO) && !defined(FLYCAST_MALI_G52)
 Option<bool, false> UseSafFilePicker("UseSafFilePicker", true);
 #endif
+#ifndef FLYCAST_MALI_G52
 OptionString LogServer("LogServer", "", "log");
+#endif
 
 // Profiler
 Option<bool> ProfilerEnabled("Profiler.Enabled");
@@ -188,7 +190,11 @@ Option<float> ProfilerFrameWarningTime("Profiler.FrameWarningTime", 1.0f / 55.0f
 
 // Network
 
+#ifndef FLYCAST_MALI_G52
 Option<bool> NetworkEnable("Enable", false, "network");
+Option<bool> GGPOEnable("GGPO", false, "network");
+Option<bool> BattleCableEnable("BattleCable", false, "network");
+#endif
 Option<bool> ActAsServer("ActAsServer", false, "network");
 Option<bool> NaomiSatellite("NaomiSatellite", false, "network");
 OptionString DNS("DNS", "dns.flyca.st", "network");
@@ -196,7 +202,6 @@ OptionString NetworkServer("server", "", "network");
 Option<int> LocalPort("LocalPort", defaultNaomiServerPort(), "network");
 Option<bool> EmulateBBA("EmulateBBA", false, "network");
 Option<bool> EnableUPnP("EnableUPnP", true, "network");
-Option<bool> GGPOEnable("GGPO", false, "network");
 Option<int> GGPODelay("GGPODelay", 0, "network");
 Option<bool> NetworkStats("Stats", true, "network");
 Option<int> GGPOAnalogAxes("GGPOAnalogAxes", 0, "network");
@@ -205,7 +210,6 @@ Option<bool> GGPOChatTimeoutToggle("GGPOChatTimeoutToggle", true, "network");
 Option<int> GGPOChatTimeout("GGPOChatTimeout", 10, "network");
 Option<bool> NetworkOutput("NetworkOutput", false, "network");
 Option<int> MultiboardSlaves("MultiboardSlaves", 1, "network");
-Option<bool> BattleCableEnable("BattleCable", false, "network");
 Option<bool> UseDCNet("DCNet", true, "network");
 OptionString ISPUsername("ISPUsername", "flycast1", "network");
 

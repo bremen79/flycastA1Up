@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
 	Copyright 2023 flyinghead
 
@@ -112,6 +113,10 @@ private:
 		std::string line(recvBuf.begin(), recvBuf.end());
 		recvBuf.clear();
 		if (line.substr(0, 4) == "ATDT") {
+#ifdef FLYCAST_MALI_G52
+			send("NO CARRIER");
+			return;
+#endif
 			send("CONNECT 14400");
 			net::modbba::start();
 			dataMode = true;

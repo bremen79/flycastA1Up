@@ -461,9 +461,11 @@ extern Option<float> ExtraDepthScale;
 extern Option<bool> CustomTextures;
 extern Option<bool> PreloadCustomTextures;
 extern Option<bool> DumpReplacedTextures;
-#endif
 extern Option<bool> DumpTextures;
 extern Option<bool> DumpUniqueTextures;
+#else
+inline constexpr bool DumpTextures = false;
+#endif
 extern Option<int> ScreenStretching;	// in percent. 150 means stretch from 4/3 to 6/3
 extern Option<bool> Fog;
 extern Option<bool> FloatVMUs;
@@ -554,7 +556,16 @@ extern Option<float> ProfilerFrameWarningTime;
 
 // Network
 
+#ifdef FLYCAST_MALI_G52
+// The native renderer requires offline play, even with imported settings.
+inline constexpr bool NetworkEnable = false;
+inline constexpr bool GGPOEnable = false;
+inline constexpr bool BattleCableEnable = false;
+#else
 extern Option<bool> NetworkEnable;
+extern Option<bool> GGPOEnable;
+extern Option<bool> BattleCableEnable;
+#endif
 extern Option<bool> ActAsServer;
 extern Option<bool> NaomiSatellite;
 extern OptionString DNS;
@@ -562,7 +573,6 @@ extern OptionString NetworkServer;
 extern Option<int> LocalPort;
 extern Option<bool> EmulateBBA;
 extern Option<bool> EnableUPnP;
-extern Option<bool> GGPOEnable;
 extern Option<int> GGPODelay;
 extern Option<bool> NetworkStats;
 extern Option<int> GGPOAnalogAxes;
@@ -571,7 +581,6 @@ extern Option<bool> GGPOChatTimeoutToggle;
 extern Option<int> GGPOChatTimeout;
 extern Option<bool> NetworkOutput;
 extern Option<int> MultiboardSlaves;
-extern Option<bool> BattleCableEnable;
 extern Option<bool> UseDCNet;
 extern OptionString ISPUsername;
 

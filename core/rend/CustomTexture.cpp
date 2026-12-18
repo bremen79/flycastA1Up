@@ -317,6 +317,7 @@ void CustomTexture::loadCustomTextureAsync(BaseTextureCacheData *texture_data)
 	});
 }
 
+#ifndef FLYCAST_MALI_G52
 void CustomTexture::dumpTexture(BaseTextureCacheData* texture, int w, int h, void *src_buffer)
 {
 	if (!config::DumpTextures)
@@ -325,10 +326,8 @@ void CustomTexture::dumpTexture(BaseTextureCacheData* texture, int w, int h, voi
 	if (config::DumpUniqueTextures && (texture->Updates > 1 || texture->tcw.PixelFmt == PixelYUV))
 		return;
 
-#ifndef FLYCAST_MALI_G52
 	if (!config::DumpReplacedTextures.get() && isTextureReplaced(texture))
 		return;
-#endif
 
 	std::string base_dump_dir = hostfs::getTextureDumpPath();
 	if (!file_exists(base_dump_dir))
@@ -460,6 +459,7 @@ void CustomTexture::dumpTexture(BaseTextureCacheData* texture, int w, int h, voi
 
 	free(dst_buffer);
 }
+#endif
 
 void CustomTexture::prepareSource(BaseCustomTextureSource* source)
 {

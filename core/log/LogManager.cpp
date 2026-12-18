@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 // Copyright 2009 Dolphin Emulator Project
 // Licensed under GPLv2+
 // Refer to the license.txt file included.
@@ -23,6 +24,7 @@
 #include "stdclass.h"
 #include "nowide/stackstring.hpp"
 
+#ifndef FLYCAST_MALI_G52
 template <typename T>
 void OpenFStream(T& fstream, const std::string& filename, std::ios_base::openmode openmode)
 {
@@ -62,6 +64,7 @@ private:
 	std::ofstream m_logfile;
 	bool m_enable;
 };
+#endif
 
 void GenericLog(LogTypes::LOG_LEVELS level, LogTypes::LOG_TYPE type, const char* file, int line,
 		const char* fmt, ...)
@@ -145,6 +148,7 @@ LogManager::LogManager()
 
 void LogManager::UpdateConfig()
 {
+#ifndef FLYCAST_MALI_G52
 	bool logToFile = config::loadBool("log", "LogToFile", false);
 	if (logToFile != IsListenerEnabled(LogListener::FILE_LISTENER))
 	{
@@ -178,6 +182,7 @@ void LogManager::UpdateConfig()
 		RegisterListener(LogListener::NETWORK_LISTENER, new NetworkListener(logServer));
 		EnableListener(LogListener::NETWORK_LISTENER, !logServer.empty());
 	}
+#endif
 }
 
 void LogManager::Log(LogTypes::LOG_LEVELS level, LogTypes::LOG_TYPE type, const char* file,
