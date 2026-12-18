@@ -100,7 +100,6 @@ static void gui_settings_advanced()
 #ifndef FLYCAST_MALI_G52
         OptionCheckbox(T("Multi-threaded emulation"), config::ThreadedRendering,
         		T("Run the emulated CPU and GPU on different threads"));
-#endif
 #if !defined(__ANDROID) && !defined(GDB_SERVER)
         OptionCheckbox(T("Serial Console"), config::SerialConsole,
         		T("Dump the Dreamcast serial console to stdout"));
@@ -115,10 +114,8 @@ static void gui_settings_advanced()
 		ImGui::Indent();
 		{
 			DisabledScope scope(!config::DumpTextures.get());
-#ifndef FLYCAST_MALI_G52
 			OptionCheckbox(T("Dump Replaced Textures"), config::DumpReplacedTextures,
 					T("Always dump textures that are already replaced by custom textures"));
-#endif
 			OptionCheckbox(T("Discard Video and Animated Textures"), config::DumpUniqueTextures,
 					T("Skip dumping video (YUV) and already updated textures"));
 		}
@@ -128,13 +125,14 @@ static void gui_settings_advanced()
 			config::saveBool("log", "LogToFile", logToFile);
         ImGui::SameLine();
         ShowHelpMarker(T("Log debug information to flycast.log"));
+#endif
 #ifdef SENTRY_UPLOAD
         OptionCheckbox(T("Automatically Report Crashes"), config::UploadCrashLogs,
         		T("Automatically upload crash reports to sentry.io to help in troubleshooting. No personal information is included."));
 #endif
     }
 
-#ifdef USE_LUA
+#if defined(USE_LUA) && !defined(FLYCAST_MALI_G52)
 	header(T("Lua Scripting"));
 	{
 		InputText(T("Lua Filename"), &config::LuaFileName.get(), ImGuiInputTextFlags_CharsNoBlank);
@@ -144,7 +142,7 @@ static void gui_settings_advanced()
 #endif
 }
 
-#if !defined(NDEBUG) || defined(DEBUGFAST) || FC_PROFILER
+#if !defined(FLYCAST_MALI_G52) && (!defined(NDEBUG) || defined(DEBUGFAST) || FC_PROFILER)
 
 static void gui_debug_tab()
 {
@@ -323,7 +321,7 @@ void gui_display_settings()
 			gui_settings_advanced();
 			ImGui::EndTabItem();
 		}
-#if !defined(NDEBUG) || defined(DEBUGFAST) || FC_PROFILER
+#if !defined(FLYCAST_MALI_G52) && (!defined(NDEBUG) || defined(DEBUGFAST) || FC_PROFILER)
 		if (beginTabItem(ICON_FA_BUG, "Debug"))
 		{
 			ImguiStyleVar _(ImGuiStyleVar_FramePadding, normal_padding);

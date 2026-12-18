@@ -906,6 +906,7 @@ static void controller_mapping_popup(const std::shared_ptr<GamepadDevice>& gamep
 	}
 }
 
+#ifndef FLYCAST_MALI_G52
 static void gamepadPngFileSelected(bool cancelled, std::string path)
 {
 	if (!cancelled)
@@ -913,6 +914,7 @@ static void gamepadPngFileSelected(bool cancelled, std::string path)
 			vgamepad::loadImage(path);
 		});
 }
+#endif
 
 static void gamepadSettingsPopup(const std::shared_ptr<GamepadDevice>& gamepad)
 {
@@ -961,14 +963,13 @@ static void gamepadSettingsPopup(const std::shared_ptr<GamepadDevice>& gamepad)
 			return;
 		}
 		ImGui::NewLine();
+#ifndef FLYCAST_MALI_G52
 		if (gamepad->is_virtual_gamepad())
 		{
-#ifndef FLYCAST_MALI_G52
 			if (gamepad->is_rumble_enabled()) {
 				header(T("Haptic"));
 				OptionSlider(T("Power"), config::VirtualGamepadVibration, 0, 100, T("Haptic feedback power"), "%d%%");
 			}
-#endif
 			header(T("View"));
 			OptionSlider(T("Transparency"), config::VirtualGamepadTransparency, 0, 100, T("Virtual gamepad buttons transparency"), "%d%%");
 
@@ -998,7 +999,9 @@ static void gamepadSettingsPopup(const std::shared_ptr<GamepadDevice>& gamepad)
 					return true;
 				}, true, "png");
 		}
-		else if (gamepad->is_rumble_enabled())
+		else
+#endif
+		if (gamepad->is_rumble_enabled())
 		{
 			header(T("Rumble"));
 			int power = gamepad->get_rumble_power();
@@ -1063,6 +1066,10 @@ void gui_settings_controls(std::array<bool, 4>& mapleDevicesChanges, std::array<
 				std::shared_ptr<GamepadDevice> gamepad = GamepadDevice::GetGamepad(i);
 				if (!gamepad)
 					continue;
+#ifdef FLYCAST_MALI_G52
+				if (gamepad->is_virtual_gamepad())
+					continue;
+#endif
 				ImGui::TableNextRow();
 				ImGui::TableSetColumnIndex(0);
 				ImGui::Text("%s", gamepad->api_name().c_str());
@@ -1107,7 +1114,7 @@ void gui_settings_controls(std::array<bool, 4>& mapleDevicesChanges, std::array<
 
 				controller_mapping_popup(gamepad);
 
-#if defined(__ANDROID__) || defined(TARGET_IPHONE)
+#if !defined(FLYCAST_MALI_G52) && (defined(__ANDROID__) || defined(TARGET_IPHONE))
 				if (gamepad->is_virtual_gamepad())
 				{
 					if (ImGui::Button(T("Edit Layout")))
