@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
 	This file is part of Flycast.
 
@@ -17,9 +18,14 @@
 #include "TexCache.h"
 #include "xbrz/xbrz.h"
 #include "hw/pvr/pvr_mem.h"
+#include "hw/pvr/pvr_bank.h"
 #include "hw/mem/addrspace.h"
 
 #include <mutex>
+#if defined(__ANDROID__) && defined(__ARM_NEON)
+#include <type_traits>
+#include <arm_neon.h>
+#endif
 #include <xxhash.h>
 
 #ifdef _OPENMP
@@ -63,12 +69,17 @@ static void vramlock_list_add(vram_block* block)
 	u32 base = block->start / PAGE_SIZE;
 	u32 end = block->end / PAGE_SIZE;
 
+	// The whole texture needs read protection. One range covers all
+	// pages, including any already protected by overlapping textures.
+	bool protectedRange = false;
 	for (u32 i = base; i <= end; i++)
 	{
 		std::vector<vram_block*>& list = VramLocks[i];
-		// If the list is empty then we need to protect vram, otherwise it's already been done
-		if (list.empty() || std::all_of(list.begin(), list.end(), [](vram_block *block) { return block == nullptr; }))
-			addrspace::protectVram(i * PAGE_SIZE, PAGE_SIZE);
+		if (!protectedRange && std::all_of(list.begin(), list.end(), [](vram_block *entry) { return entry == nullptr; }))
+		{
+			addrspace::protectVram(i * PAGE_SIZE, (end - i + 1) * PAGE_SIZE);
+			protectedRange = true;
+		}
 		auto it = std::find(list.begin(), list.end(), nullptr);
 		if (it != list.end())
 			*it = block;
@@ -79,37 +90,41 @@ static void vramlock_list_add(vram_block* block)
  
 static std::mutex vramlist_lock;
 
+// Invalidate every overlapping texture before making the pages writable.
+// invalidate() removes the texture from all lists, including later pages.
+static void unlockVramPages(size_t first, size_t last)
+{
+	std::lock_guard<std::mutex> lockguard(vramlist_lock);
+	for (size_t page = first; page <= last; ++page)
+	{
+		auto& list = VramLocks[page];
+		for (auto& lock : list)
+			if (lock != nullptr)
+			{
+				lock->texture->invalidate();
+				verify(lock == nullptr);
+			}
+		list.clear();
+	}
+	addrspace::unprotectVram(first * PAGE_SIZE, (last - first + 1) * PAGE_SIZE);
+}
+
 bool VramLockedWriteOffset(size_t offset)
 {
 	if (offset >= VRAM_SIZE || VramLocks == nullptr)
 		return false;
 
-	size_t addr_hash = offset / PAGE_SIZE;
-	std::vector<vram_block *>& list = VramLocks[addr_hash];
-
-	{
-		std::lock_guard<std::mutex> lockguard(vramlist_lock);
-
-		for (auto& lock : list)
-		{
-			if (lock != nullptr)
-			{
-				lock->texture->invalidate();
-
-				if (lock != nullptr)
-				{
-					ERROR_LOG(PVR, "Error : pvr is supposed to remove lock");
-					die("Invalid state");
-				}
-			}
-		}
-		list.clear();
-
-		addrspace::unprotectVram((u32)(offset & ~PAGE_MASK), PAGE_SIZE);
-	}
-
+	unlockVramPages(offset / PAGE_SIZE, offset / PAGE_SIZE);
 	return true;
 }
+
+#ifdef FLYCAST_MALI_G52
+void prepareVramWrite(u32 address, u32 bytes)
+{
+	if (VramLocks && bytes && address < VRAM_SIZE && bytes <= VRAM_SIZE - address)
+		unlockVramPages(address / PAGE_SIZE, (address + bytes - 1) / PAGE_SIZE);
+}
+#endif
 
 bool VramLockedWrite(u8* address)
 {
@@ -767,11 +782,42 @@ void ReadFramebuffer(const FramebufferInfo& info, PixelBuffer<u32>& pb, int& wid
 	u32 *dst = (u32 *)pb.data();
 	const u32 fb_concat = info.fb_r_ctrl.fb_concat;
 
+#if defined(FLYCAST_MALI_G52) && defined(__ARM_NEON)
+	auto read16 = [&](auto format) {
+		constexpr bool rgb565 = decltype(format)::value;
+		if constexpr (std::is_same_v<Packer, RGBAPacker>) {
+			if (config::EmulateFramebuffer && !(width & 7) && pvrBankSpan(addr, width * 2)) {
+				// Load complete bank pairs, even at the end of VRAM.
+				const u32 offset = pvr_map32(addr);
+				const auto *pairs = reinterpret_cast<const u32 *>(&vram[offset & ~4u]);
+				for (int x = 0; x < width; x += 8, pairs += 8) {
+					const auto banks = vld2q_u32(pairs);
+					const auto rgb = vreinterpretq_u16_u32(banks.val[(offset >> 2) & 1]);
+					const auto extra = vdup_n_u8(fb_concat);
+					uint8x8x4_t rgba;
+					rgba.val[0] = vorr_u8(vand_u8(vshrn_n_u16(rgb, rgb565 ? 8 : 7), vdup_n_u8(248)), extra);
+					rgba.val[1] = vorr_u8(vand_u8(vshrn_n_u16(rgb, rgb565 ? 3 : 2), vdup_n_u8(rgb565 ? 252 : 248)), vdup_n_u8(rgb565 ? fb_concat & 3 : fb_concat));
+					rgba.val[2] = vorr_u8(vshl_n_u8(vmovn_u16(rgb), 3), extra);
+					rgba.val[3] = vdup_n_u8(255);
+					vst4_u8(reinterpret_cast<u8 *>(dst), rgba);
+					dst += 8;
+				}
+				addr += (width + modulus) * bpp;
+				return true;
+			}
+		}
+		return false;
+	};
+#endif
 	switch (info.fb_r_ctrl.fb_depth)
 	{
 		case fbde_0555:    // 555 RGB
 			for (int y = 0; y < height; y++)
 			{
+#if defined(FLYCAST_MALI_G52) && defined(__ARM_NEON)
+				if (read16(std::false_type{}))
+					continue;
+#endif
 				for (int i = 0; i < width; i++)
 				{
 					u16 src = pvr_read32p<u16>(addr);
@@ -789,6 +835,10 @@ void ReadFramebuffer(const FramebufferInfo& info, PixelBuffer<u32>& pb, int& wid
 		case fbde_565:    // 565 RGB
 			for (int y = 0; y < height; y++)
 			{
+#if defined(FLYCAST_MALI_G52) && defined(__ARM_NEON)
+				if (read16(std::true_type{}))
+					continue;
+#endif
 				for (int i = 0; i < width; i++)
 				{
 					u16 src = pvr_read32p<u16>(addr);
@@ -878,6 +928,13 @@ class TexPixelWriter
 {
 public:
 	TexPixelWriter(u16 *dest) : dest(dest) {}
+#if defined(__ANDROID__) && defined(__ARM_NEON)
+	void write8(uint16x8_t pixels)
+	{
+		vst1q_u16(dest, pixels);
+		dest += 8;
+	}
+#endif
 
 	void write(u16 pixel) {
 		*dest++ = pixel;
@@ -938,6 +995,26 @@ public:
 
 	void write(int xmin, int xmax, const u8 *& pixel, int y)
 	{
+#if defined(__ANDROID__) && defined(__ARM_NEON)
+		if constexpr (std::is_same_v<PixelWriter, TexPixelWriter>)
+		{
+			// Saturating addition implements roundColor including the maximum
+			// component value. Preserve the scalar tail and the row stride.
+			for (; xmax - xmin >= 8; xmin += 8, pixel += 32)
+			{
+				const uint8x8x4_t src = vld4_u8(pixel);
+				uint8x8_t r = src.val[Red], g = src.val[Green], b = src.val[Blue];
+				if constexpr (Round)
+				{
+					r = vqadd_u8(r, vdup_n_u8(4));
+					g = vqadd_u8(g, vdup_n_u8(2));
+					b = vqadd_u8(b, vdup_n_u8(4));
+				}
+				auto rg = vsriq_n_u16(vshll_n_u8(r, 8), vshll_n_u8(g, 8), 5);
+				pixWriter.write8(vsriq_n_u16(rg, vshll_n_u8(b, 8), 11));
+			}
+		}
+#endif
 		for (int c = xmin; c < xmax; c++)
 		{
 			u8 red, green, blue;
@@ -1114,30 +1191,23 @@ private:
 template<typename FBLineWriter>
 static void writeTexture(u32 width, u32 height, const u8 *data, u16 *dst, FB_W_CTRL_type fb_w_ctrl, u32 linestride, const Rect& clip)
 {
-	int srcPadding = 0;
-	int destPadding = 0;
 	if (linestride == 0)
 		linestride = width * 2;
-	else if (linestride > width * 2u)
-		destPadding = linestride - width * 2;
-	else
-		srcPadding = (width * 2 - linestride) * 2;
-	height = std::min<u32>(height, clip.bottomRight().y + 1);
+	const int xmin = std::max(0, clip.origin.x);
+	const int xmax = std::min<int>(clip.origin.x + clip.size.x, std::min(width, linestride / 2));
+	const int ymin = std::max(0, clip.origin.y);
+	const int ymax = std::min<int>(clip.origin.y + clip.size.y, height);
+	if (xmin >= xmax || ymin >= ymax)
+		return;
 
-	const int xmin = clip.origin.x;
-	int xmax = std::min<int>(clip.bottomRight().x + 1, width);
-	xmax = std::min<int>(xmax, linestride / 2);
-	TexPixelWriter pixWriter(dst + clip.origin.y * (width + destPadding / 2) + xmin);
-	data += clip.origin.y * (width * 2 + srcPadding) + xmin * 2;
-	const int deltaPix = xmin + std::min(linestride / 2, width) - xmax;
-	destPadding += deltaPix * 2;
-	srcPadding += deltaPix * 4;
-	FBLineWriter lineWriter(fb_w_ctrl, pixWriter);
-	for (u32 l = clip.origin.y; l < height; l++)
+	// Source rows are RGBA8, destination rows are guest 16-bit pixels.
+	// The pitches are independent, including at a nonzero clip origin.
+	for (int y = ymin; y < ymax; ++y)
 	{
-		lineWriter.write(xmin, xmax, data, l);
-		pixWriter.advance(destPadding);
-		data += srcPadding;
+		const u8 *row = data + (y * width + xmin) * 4;
+		TexPixelWriter pixels(dst + y * (linestride / 2) + xmin);
+		FBLineWriter writer(fb_w_ctrl, pixels);
+		writer.write(xmin, xmax, row, y);
 	}
 }
 

@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
 	This file is part of Flycast.
 
@@ -41,6 +42,9 @@ struct vram_block
 };
 
 bool VramLockedWriteOffset(size_t offset);
+#ifdef FLYCAST_MALI_G52
+void prepareVramWrite(u32 address, u32 bytes);
+#endif
 bool VramLockedWrite(u8* address);
 
 void UpscalexBRZ(int factor, u32* source, u32* dest, int width, int height, bool has_alpha);

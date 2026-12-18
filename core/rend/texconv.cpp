@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
 	This file is part of Flycast.
 
@@ -19,6 +20,10 @@
 #include "hw/pvr/Renderer_if.h"
 #include <algorithm>
 #include <xxhash.h>
+#if defined(__ANDROID__) && defined(__ARM_NEON)
+#include "texconv_neon.h"
+#include <type_traits>
+#endif
 
 const u8 *vq_codebook;
 u32 palette_index;
@@ -382,9 +387,39 @@ void texture_PLVQ(PixelBuffer<typename PixelConvertor::unpacked_type>* pb, const
 	}
 }
 
+#if defined(__ANDROID__) && defined(__ARM_NEON)
+template<typename Converter, bool compressed>
+static bool decodeTiles(PixelBuffer<typename Converter::unpacked_type> *pb,
+		const u8 *src, u32 width, u32 height)
+{
+	constexpr bool rgb565 = std::is_same_v<Converter, ConvertTwiddle<UnpackerNop<u16>>>;
+	constexpr bool argb1555 = std::is_same_v<Converter, ConvertTwiddle<Unpacker1555>>;
+	constexpr bool argb4444 = std::is_same_v<Converter, ConvertTwiddle<Unpacker4444>>;
+	if constexpr (rgb565 || argb1555 || argb4444)
+	{
+		if (width < 4 || height < 4 || (width & (width - 1)) || (height & (height - 1)))
+			return false;
+		const u32 bcx = bitscanrev(width), bcy = bitscanrev(height);
+		for (u32 y = 0; y < height; y += 4)
+			for (u32 x = 0; x < width; x += 4)
+			{
+				const u32 index = twop(x, y, bcx, bcy);
+				decodeTile16<compressed, rgb565 ? 0 : argb1555 ? 1 : 4>(
+						src + (compressed ? index / 4 : index * 2), vq_codebook, pb->data(x, y), width);
+			}
+		return true;
+	}
+	return false;
+}
+#endif
+
 template<typename PixelConvertor>
 void texture_TW(PixelBuffer<typename PixelConvertor::unpacked_type>* pb, const u8* p_in, u32 width, u32 height)
 {
+#if defined(__ANDROID__) && defined(__ARM_NEON)
+	if (decodeTiles<PixelConvertor, false>(pb, p_in, width, height))
+		return;
+#endif
 	pb->amove(0, 0);
 
 	const u32 divider = PixelConvertor::xpp * PixelConvertor::ypp;
@@ -408,6 +443,10 @@ void texture_TW(PixelBuffer<typename PixelConvertor::unpacked_type>* pb, const u
 template<typename PixelConvertor>
 void texture_VQ(PixelBuffer<typename PixelConvertor::unpacked_type>* pb, const u8* p_in, u32 width, u32 height)
 {
+#if defined(__ANDROID__) && defined(__ARM_NEON)
+	if (decodeTiles<PixelConvertor, true>(pb, p_in, width, height))
+		return;
+#endif
 	pb->amove(0, 0);
 
 	const u32 divider = PixelConvertor::xpp * PixelConvertor::ypp;

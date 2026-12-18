@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
 	PowerVR interface to plugins
 	Handles YUV conversion (slow and ugly -- but hey it works ...)
@@ -11,7 +12,7 @@
 #include "hw/holly/holly_intc.h"
 #include "serialize.h"
 
-static u32 pvr_map32(u32 offset32);
+#include "pvr_bank.h"
 
 RamRegion vram;
 
@@ -283,25 +284,6 @@ void DYNACALL TAWriteSQ(u32 address, const SQBuffer *sqb)
 }
 
 //Misc interface
-
-#define VRAM_BANK_BIT 0x400000
-
-static u32 pvr_map32(u32 offset32)
-{
-	//64b wide bus is achieved by interleaving the banks every 32 bits
-	const u32 static_bits = VRAM_MASK - (VRAM_BANK_BIT * 2 - 1) + 3;
-	const u32 offset_bits = (VRAM_BANK_BIT - 1) & ~3;
-
-	u32 bank = (offset32 & VRAM_BANK_BIT) / VRAM_BANK_BIT;
-
-	u32 rv = offset32 & static_bits;
-
-	rv |= (offset32 & offset_bits) * 2;
-
-	rv |= bank * 4;
-	
-	return rv;
-}
 
 template<typename T, bool upper>
 T DYNACALL pvr_read_area4(u32 addr)
