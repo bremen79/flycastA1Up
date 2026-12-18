@@ -5,7 +5,7 @@
 
 namespace config
 {
-inline Option<bool> AutomaticSorting("rend.AutomaticSorting", false);
+inline Option<bool> AutomaticSorting("rend.AutomaticSorting", true);
 inline Option<bool> ReferencePixelOrder("rend.ReferencePixelOrder", false);
 inline Option<bool> AdaptivePixelOrder("rend.AdaptivePixelOrder", false);
 }

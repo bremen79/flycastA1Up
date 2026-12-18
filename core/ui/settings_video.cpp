@@ -162,7 +162,7 @@ void gui_settings_video()
         }
     	ImGui::Columns(1, nullptr, false);
 #ifdef FLYCAST_MALI_G52
-		ImGui::RadioButton(T("Per Pixel Reference"), &renderer, 3);
+		ImGui::RadioButton(T("Per Pixel"), &renderer, 3);
 		ImGui::SameLine();
 		ShowHelpMarker(T("NAOMI 1 only. Sort transparent triangles at every pixel. Very slow. Uses native blending."));
 		if ((renderer == 4) != config::AutomaticSorting.get())
