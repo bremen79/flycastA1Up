@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
 	Copyright 2021 flyinghead
 
@@ -256,7 +257,12 @@ std::string getSavestatePath(int index, bool writable)
 
 std::string getShaderCachePath(const std::string& filename)
 {
+#ifdef FLYCAST_MALI_G52
+	// Keep regenerable caches on internal flash alongside the configuration.
+	return get_writable_config_path("data/" + filename);
+#else
 	return get_writable_data_path(filename);
+#endif
 }
 
 std::string getTextureLoadPath(const std::string& gameId)

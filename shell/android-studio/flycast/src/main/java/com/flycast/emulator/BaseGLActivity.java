@@ -51,12 +51,11 @@ public abstract class BaseGLActivity extends Activity implements ActivityCompat.
     protected SharedPreferences prefs;
     protected Handler handler = new Handler();
     private boolean audioPermissionRequested = false;
-    private boolean storagePermissionGranted = false;
     private boolean paused = true;
     private boolean resumedCalled = false;
-    private String pendingIntentUrl;
     private boolean hasKeyboard = false;
     private AndroidStorage storage;
+    private boolean initialized;
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
@@ -87,6 +86,18 @@ public abstract class BaseGLActivity extends Activity implements ActivityCompat.
         Emulator.setCurrentActivity(this);
         new HttpClient().nativeInit();
 
+        if (Environment.isExternalStorageLegacy()
+                && (checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+                || checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED)) {
+            ActivityCompat.requestPermissions(this, new String[] {
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE }, STORAGE_PERM_REQUEST);
+            return;
+        }
+        prepareStorage();
+    }
+
+    private void prepareStorage() {
         String homeDir = prefs.getString(Config.pref_home, "");
         // Check that home dir is valid
         if (homeDir.isEmpty()) {
@@ -95,7 +106,32 @@ public abstract class BaseGLActivity extends Activity implements ActivityCompat.
             prefs.edit().putString(Config.pref_home, homeDir).apply();
         }
 
-        String result = JNIdc.initEnvironment((Emulator)getApplicationContext(), getFilesDir().getAbsolutePath(), homeDir,
+        final String home = homeDir;
+        android.widget.TextView message = new android.widget.TextView(this);
+        message.setGravity(android.view.Gravity.CENTER);
+        message.setText("Preparing save storage…");
+        setContentView(message);
+        new Thread(() -> {
+            try {
+                File data = SaveStorage.prepare(getApplicationContext(), prefs, new File(home));
+                runOnUiThread(() -> {
+                    if (!isFinishing() && !isDestroyed())
+                        startEnvironment(home, data.getAbsolutePath());
+                });
+            } catch (java.io.IOException | RuntimeException e) {
+                Log.e("flycast", "Save storage unavailable", e);
+                runOnUiThread(() -> {
+                    if (!isFinishing() && !isDestroyed())
+                        showAlertDialog(e.getMessage());
+                });
+            }
+        }, "SaveStorage").start();
+    }
+
+    protected abstract void createEmulatorView();
+
+    private void startEnvironment(String homeDir, String dataDir) {
+        String result = JNIdc.initEnvironment((Emulator)getApplicationContext(), getFilesDir().getAbsolutePath(), homeDir, dataDir,
                 Locale.getDefault().toString());
         if (result != null) {
             showAlertDialog(result);
@@ -106,27 +142,6 @@ public abstract class BaseGLActivity extends Activity implements ActivityCompat.
         app.getConfigurationPrefs();
         storage = new AndroidStorage(this);
         setStorageDirectories();
-
-        boolean externalStorageLegacy = true;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            externalStorageLegacy = Environment.isExternalStorageLegacy();
-            //Log.i("flycast", "External storage legacy: " + (externalStorageLegacy ? "preserved" : "lost"));
-        }
-        if (!storagePermissionGranted) {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || !externalStorageLegacy)
-                // No permission needed before Android 6
-                // Permissions only needed in legacy external storage mode
-                storagePermissionGranted = true;
-            else {
-                Log.i("flycast", "Asking for external storage permission");
-                ActivityCompat.requestPermissions(this,
-                        new String[]{
-                                Manifest.permission.READ_EXTERNAL_STORAGE,
-                                Manifest.permission.WRITE_EXTERNAL_STORAGE
-                        },
-                        STORAGE_PERM_REQUEST);
-            }
-        }
 
         Log.i("flycast", "Initializing input devices");
         InputDeviceManager.getInstance().startListening(getApplicationContext());
@@ -147,14 +162,13 @@ public abstract class BaseGLActivity extends Activity implements ActivityCompat.
             // Flush the intent to prevent multiple calls
             getIntent().setData(null);
             setIntent(null);
-            if (gameUri != null) {
-                if (storagePermissionGranted)
-                    JNIdc.setGameUri(gameUri.toString());
-                else
-                    pendingIntentUrl = gameUri.toString();
-            }
+            if (gameUri != null)
+                JNIdc.setGameUri(gameUri.toString());
         }
-        Log.i("flycast", "BaseGLActivity.onCreate done");
+        if (InputDeviceManager.isMicPluggedIn())
+            requestRecordAudioPermission();
+        initialized = true;
+        createEmulatorView();
     }
 
 	// Called from native code
@@ -205,6 +219,10 @@ public abstract class BaseGLActivity extends Activity implements ActivityCompat.
     protected void onDestroy() {
         super.onDestroy();
         paused = true;
+        if (!initialized) {
+            Emulator.setCurrentActivity(null);
+            return;
+        }
         InputDeviceManager.getInstance().stopListening();
         register(null);
         Emulator.setCurrentActivity(null);
@@ -273,6 +291,8 @@ public abstract class BaseGLActivity extends Activity implements ActivityCompat.
     }
     @Override
     public boolean onGenericMotionEvent(MotionEvent event) {
+        if (!initialized)
+            return super.onGenericMotionEvent(event);
         InputDeviceManager deviceManager = InputDeviceManager.getInstance();
         if ((event.getSource() & InputDevice.SOURCE_CLASS_JOYSTICK) == InputDevice.SOURCE_CLASS_JOYSTICK
                 && event.getAction() == MotionEvent.ACTION_MOVE
@@ -337,6 +357,8 @@ public abstract class BaseGLActivity extends Activity implements ActivityCompat.
 
     @Override
     public boolean onKeyUp(int keyCode, KeyEvent event) {
+        if (!initialized)
+            return super.onKeyUp(keyCode, event);
         if (InputDeviceManager.getInstance().buttonEvent(event.getDeviceId(), keyCode, false))
             return true;
         if (hasKeyboard && InputDeviceManager.getInstance().keyboardEvent(keyCode, false))
@@ -355,6 +377,8 @@ public abstract class BaseGLActivity extends Activity implements ActivityCompat.
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (!initialized)
+            return super.onKeyDown(keyCode, event);
         if (event.getRepeatCount() == 0) {
             if (keyCode == KeyEvent.KEYCODE_BACK) {
                 onBackKey();
@@ -417,19 +441,12 @@ public abstract class BaseGLActivity extends Activity implements ActivityCompat.
             Log.i("flycast", "Record audio permission granted");
         }
         else if (requestCode == STORAGE_PERM_REQUEST) {
-            Log.i("flycast", "External storage permission granted");
-            storagePermissionGranted = true;
-            setStorageDirectories();
-            if (pendingIntentUrl != null) {
-                JNIdc.setGameUri(pendingIntentUrl);
-                pendingIntentUrl = null;
-            }
-
-            //setup mic
-            if (InputDeviceManager.isMicPluggedIn())
-                requestRecordAudioPermission();
+            if (grantResults.length == 2 && grantResults[0] == PackageManager.PERMISSION_GRANTED
+                    && grantResults[1] == PackageManager.PERMISSION_GRANTED)
+                prepareStorage();
+            else
+                showAlertDialog("Allow storage access to open games and saves.");
         }
-
     }
 
     private String getDefaultHomeDir() {

@@ -26,6 +26,7 @@
 #include "ngen.h"
 #include "decoder.h"
 #include "oslib/virtmem.h"
+#include "oslib/oslib.h"
 
 #if FEAT_SHREC != DYNAREC_NONE
 
@@ -312,7 +313,7 @@ void Sh4Recompiler::beginProfile(bool state)
 	const auto& name = settings.content.fileName;
 	const auto& id = settings.content.gameId;
 	const u64 key = XXH64(name.data(), name.size(), XXH64(id.data(), id.size(), Version));
-	path = get_writable_data_path("sh4-v1-" + std::to_string(key) + (state ? "-state.bin" : "-boot.bin"));
+	path = hostfs::getShaderCachePath("sh4-v1-" + std::to_string(key) + (state ? "-state.bin" : "-boot.bin"));
 	fromState = ready = state;
 }
 

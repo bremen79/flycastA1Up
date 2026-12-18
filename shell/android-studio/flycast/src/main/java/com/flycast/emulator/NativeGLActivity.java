@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 package com.flycast.emulator;
 
 import android.content.Context;
@@ -32,8 +33,10 @@ public final class NativeGLActivity extends BaseGLActivity {
         requestWindowFeature(Window.FEATURE_NO_TITLE);
 
         super.onCreate(savedInstanceState);
+    }
 
-        // Create the actual GL view
+    @Override
+    protected void createEmulatorView() {
         mView = new NativeGLView(this);
         mLayout = new RelativeLayout(this);
         mLayout.addView(mView);

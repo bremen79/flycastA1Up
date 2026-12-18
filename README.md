@@ -12,6 +12,19 @@ The native Mali renderer runs games at 640 × 480. Choose **Automatically set** 
 
 Supply your own games and BIOS files.
 
+## Saves and SD card storage
+
+FlycastA1Up uses a writable SD card for save states, VMU saves, arcade memory, BIOS files and game artwork by default. Settings, controller mappings and performance caches stay on internal storage. Custom paths take precedence.
+
+Android assigns each card a mount path. FlycastA1Up detects it automatically. Both paths below start at the root of your card.
+
+- `Android/data/com.flycast.emulator.cabinet/files/FlycastA1Up/data/` when Android restricts shared writes.
+- `FlycastA1Up/data/` when Android allows shared writes.
+
+FlycastA1Up copies existing internal data only if the destination folder does not already exist. Keep the hidden `.flycast-…` file with your saves. It lets FlycastA1Up recognize the save folder even if Android changes the card’s mount path.
+
+**Before uninstalling, copy the latest data folder to a location outside `Android/data/`.** Android can delete the app-specific folder even on a removable card.
+
 ## Credits and license
 
 **FlycastA1Up developer** — Francesco Orabona. Copyright © 2026 Francesco Orabona for the original contributions to this fork.

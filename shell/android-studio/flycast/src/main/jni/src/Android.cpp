@@ -106,7 +106,7 @@ static google_breakpad::ExceptionHandler *exceptionHandler;
 
 #endif
 
-extern "C" JNIEXPORT jstring JNICALL Java_com_flycast_emulator_emu_JNIdc_initEnvironment(JNIEnv *env, jobject obj, jobject emulator, jstring filesDirectory, jstring homeDirectory, jstring jlocale)
+extern "C" JNIEXPORT jstring JNICALL Java_com_flycast_emulator_emu_JNIdc_initEnvironment(JNIEnv *env, jobject obj, jobject emulator, jstring filesDirectory, jstring homeDirectory, jstring dataDirectory, jstring jlocale)
 {
     bool first_init = false;
 
@@ -148,16 +148,8 @@ extern "C" JNIEXPORT jstring JNICALL Java_com_flycast_emulator_emu_JNIdc_initEnv
 			path += '/';
 		set_user_config_dir(path);
 		add_system_data_dir(path);
-		std::string data_path = path + "data/";
-		set_user_data_dir(data_path);
-		if (!file_exists(data_path))
-		{
-			if (!make_directory(data_path))
-			{
-				WARN_LOG(BOOT, "Cannot create 'data' directory");
-				set_user_data_dir(path);
-			}
-		}
+		jni::String data(dataDirectory, false);
+		set_user_data_dir(data.to_string());
     }
     INFO_LOG(BOOT, "Config dir is: %s", get_writable_config_path("").c_str());
     INFO_LOG(BOOT, "Data dir is:   %s", get_writable_data_path("").c_str());
