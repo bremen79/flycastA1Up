@@ -176,6 +176,16 @@ if(WINDOWS_STORE)
 endif()
 
 string(TIMESTAMP BUILD_TIMESTAMP UTC)
+if(FLYCAST_MALI_G52)
+    set(version_properties "${CMAKE_CURRENT_SOURCE_DIR}/shell/android-studio/gradle.properties")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${version_properties}")
+    file(STRINGS "${version_properties}" cabinet_tag REGEX "^releaseTag=v[0-9]+[.][0-9]+([.][0-9]+)?$")
+    if(NOT cabinet_tag)
+        message(FATAL_ERROR "Missing or invalid FlycastA1Up releaseTag")
+    endif()
+    string(REPLACE "releaseTag=" "" GIT_VERSION "${cabinet_tag}")
+endif()
+
 configure_file("${CMAKE_CURRENT_SOURCE_DIR}/core/version.h.in" "${CMAKE_CURRENT_SOURCE_DIR}/core/version.h" @ONLY)
 
 if(NINTENDO_SWITCH)
