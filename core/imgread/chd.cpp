@@ -1,8 +1,18 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 #include "common.h"
 #include "stdclass.h"
 #include "oslib/storage.h"
 #include "oslib/i18n.h"
 #include "chd.h"
+
+#ifdef __ANDROID__
+#include "oslib/oslib.h"
+#include "read_hints.h"
+#ifdef FLYCAST_MALI_G52
+#include <condition_variable>
+#include <thread>
+#endif
+#endif
 
 struct CHDDisc : Disc
 {
@@ -19,9 +29,105 @@ struct CHDDisc : Disc
 	u32 sph = 0;
 
 	void tryOpen(const char* file);
+#ifdef __ANDROID__
+	ReadHints<256, 4 * 1024 * 1024> hints;
+#ifdef FLYCAST_MALI_G52
+	bool canStageSectors() const override { return true; }
+#endif
+	void warmCartridge() override
+	{
+		if (!chd || settings.content.fileName.empty())
+			return;
+		auto key = std::hash<std::string>{}(settings.content.fileName);
+		hints.begin(hostfs::getShaderCachePath("hunks-v1-" + std::to_string(key) + ".bin"),
+				hunkbytes, chd_get_header(chd)->totalhunks, [this](u32 index, u8 *out) {
+					return chd_read(chd, index, out) == CHDERR_NONE;
+				});
+	}
+#endif
+
+#if defined(__ANDROID__) && defined(FLYCAST_MALI_G52)
+	// Only the worker touches the CHD decoder while streaming. The drive
+	// consumes sectors and advances guest state on the emulation thread.
+	static constexpr u32 depth = 4;
+	std::thread reader;
+	std::mutex mutex;
+	std::condition_variable wake;
+	std::unique_ptr<u8[]> cache;
+	u32 first = 0, ready = 0, wanted = 0;
+	bool stopping = false, failed = false;
+
+	void stream()
+	{
+		std::unique_lock<std::mutex> lock(mutex);
+		for (;;)
+		{
+			wake.wait(lock, [this] { return stopping || (!failed && ready < wanted); });
+			if (stopping)
+				return;
+			const u32 index = first + ready;
+			lock.unlock();
+			bool ok = chd_read(chd, index, cache.get() + index % depth * hunkbytes) == CHDERR_NONE;
+			lock.lock();
+			// A seek can discard the entire queue while decoding.
+			if (first + ready == index && ready < wanted)
+			{
+				if (ok)
+					++ready;
+				else
+					failed = true;
+				wake.notify_one();
+			}
+		}
+	}
+
+	bool readHunk(u32 index)
+	{
+		if (!reader.joinable())
+			return hints.load(index, hunk_mem) || chd_read(chd, index, hunk_mem) == CHDERR_NONE;
+		const u32 total = chd_get_header(chd)->totalhunks;
+		if (index >= total)
+			return false;
+		std::unique_lock<std::mutex> lock(mutex);
+		if (index != first || failed)
+		{
+			first = index;
+			ready = 0;
+			failed = false;
+		}
+		wanted = index == old_hunk + 1 ? std::min(depth, total - index) : 1;
+		wake.notify_one();
+		wake.wait(lock, [this] { return ready || failed; });
+		if (!ready)
+			return false;
+		memcpy(hunk_mem, cache.get() + index % depth * hunkbytes, hunkbytes);
+		++first;
+		--ready;
+		if (wanted == 1)
+			--wanted;
+		else
+			wanted = std::min(depth, total - first);
+		wake.notify_one();
+		return true;
+	}
+#endif
 
 	~CHDDisc() override
 	{
+#ifdef __ANDROID__
+#ifdef FLYCAST_MALI_G52
+		if (reader.joinable())
+		{
+			{
+				std::lock_guard<std::mutex> lock(mutex);
+				stopping = true;
+			}
+			wake.notify_one();
+			reader.join();
+		}
+#endif
+		hints.save();
+#endif
 		delete[] hunk_mem;
 
 		if (chd)
@@ -50,8 +156,19 @@ struct CHDTrack : TrackFile
 		u32 hunk=(fad_offs)/disc->sph;
 		if (disc->old_hunk!=hunk)
 		{
+#ifdef __ANDROID__
+#ifdef FLYCAST_MALI_G52
+			if (!disc->readHunk(hunk))
+#else
+			if (!disc->hints.load(hunk, disc->hunk_mem)
+					&& chd_read(disc->chd, hunk, disc->hunk_mem) != CHDERR_NONE)
+#endif
+				return false;
+			disc->hints.record(hunk);
+#else
 			if (chd_read(disc->chd,hunk,disc->hunk_mem) != CHDERR_NONE)
 				return false;
+#endif
 			disc->old_hunk = hunk;
 		}
 
@@ -296,6 +413,20 @@ Disc* chd_parse(const char* file, std::vector<u8> *digest)
 			digest->resize(sizeof(chd_get_header(rv->chd)->sha1));
 			memcpy(digest->data(), chd_get_header(rv->chd)->sha1, digest->size());
 		}
+#if defined(__ANDROID__) && defined(FLYCAST_MALI_G52)
+		if (settings.platform.isConsole() && rv->hunkbytes <= 65536)
+		{
+			rv->cache.reset(new (std::nothrow) u8[CHDDisc::depth * rv->hunkbytes]);
+			if (rv->cache)
+			{
+				try {
+					rv->reader = std::thread(&CHDDisc::stream, rv);
+				} catch (const std::system_error&) {
+					rv->cache.reset();
+				}
+			}
+		}
+#endif
 		return rv;
 	} catch (...) {
 		delete rv;

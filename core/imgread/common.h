@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 #pragma once
 #include "types.h"
 #include <vector>
@@ -120,6 +121,15 @@ struct Disc
 	std::string catalog;
 
 	u32 ReadSectors(u32 FAD, u32 count, u8 *dst, u32 fmt, bool stopOnMiss = false, LoadProgress *progress = nullptr);
+
+#ifdef __ANDROID__
+	virtual void warmCartridge() {}
+#ifdef FLYCAST_MALI_G52
+	virtual bool canStageSectors() const { return false; }
+	bool stageSectors(u32 fad, u32 count, u8 *dst);
+	static void commitStagedRead();
+#endif
+#endif
 
 	virtual ~Disc() 
 	{

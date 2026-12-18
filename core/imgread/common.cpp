@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 #include "common.h"
 #include "hw/gdrom/gdromv3.h"
 #include "cfg/option.h"
@@ -282,6 +283,32 @@ bool Disc::readSector(u32 FAD, u8 *dst, SectorFormat *sector_type, u8 *subcode, 
 
 	return false;
 }
+
+#ifdef FLYCAST_MALI_G52
+// A normal raw CHD sector converted to 2048 bytes clears the Q buffer.
+// Defer that side effect until the real transfer. Reject other formats.
+bool Disc::stageSectors(u32 fad, u32 count, u8 *dst)
+{
+	u8 sector[2448], subcode[96];
+	SectorFormat fmt;
+	SubcodeFormat sub;
+	if (!canStageSectors() || fad >= LeadOut.StartFAD || count > LeadOut.StartFAD - fad)
+		return false;
+	for (u32 i = 0; i < count; ++i)
+	{
+		if (!readSector(fad + i, sector, &fmt, subcode, &sub)
+				|| fmt != SECFMT_2352 || sub != SUBFMT_NONE)
+			return false;
+		memcpy(dst + 2048 * i, sector + (sector[15] == 1 ? 16 : 24), 2048);
+	}
+	return true;
+}
+
+void Disc::commitStagedRead()
+{
+	memset(q_subchannel, 0, sizeof(q_subchannel));
+}
+#endif
 
 u32 Disc::ReadSectors(u32 FAD, u32 count, u8* dst, u32 fmt, bool stopOnMiss, LoadProgress *progress)
 {
