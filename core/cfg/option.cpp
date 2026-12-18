@@ -175,7 +175,7 @@ Option<std::vector<std::string>, false> CheatPath("Dreamcast.CheatPath");
 Option<bool, false> HideLegacyNaomiRoms("Dreamcast.HideLegacyNaomiRoms", true);
 Option<bool, false> UploadCrashLogs("UploadCrashLogs", true);
 Option<bool, false> DiscordPresence("DiscordPresence", true);
-#if defined(__ANDROID__) && !defined(LIBRETRO)
+#if defined(__ANDROID__) && !defined(LIBRETRO) && !defined(FLYCAST_MALI_G52)
 Option<bool, false> UseSafFilePicker("UseSafFilePicker", true);
 #endif
 OptionString LogServer("LogServer", "", "log");

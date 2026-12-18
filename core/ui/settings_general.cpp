@@ -390,7 +390,7 @@ void gui_settings_general()
 	if (OptionCheckbox(T("Hide Legacy Naomi Roms"), config::HideLegacyNaomiRoms,
 			T("Hide .bin, .dat and .lst files from the content browser")))
 		scanner.refresh();
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(FLYCAST_MALI_G52)
 	OptionCheckbox(T("Use SAF File Picker"), config::UseSafFilePicker,
 			T("Use Android Storage Access Framework file picker to select folders and files. Ignored on Android 10 and later."));
 #endif

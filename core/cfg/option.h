@@ -538,7 +538,11 @@ extern Option<bool, false> HideLegacyNaomiRoms;
 extern Option<bool, false> UploadCrashLogs;
 extern Option<bool, false> DiscordPresence;
 #if defined(__ANDROID__) && !defined(LIBRETRO)
+#ifdef FLYCAST_MALI_G52
+inline constexpr bool UseSafFilePicker = true;
+#else
 extern Option<bool, false> UseSafFilePicker;
+#endif
 #endif
 extern OptionString LogServer;
 
