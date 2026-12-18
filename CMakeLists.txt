@@ -1,3 +1,4 @@
+# FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 if(APPLE AND NOT LIBRETRO)
 	# Requirement from SDL
 	# Minimum version for $<LINK_LIBRARY:feature,library-list>
@@ -94,6 +95,14 @@ option(USE_DX9 "Build with Direct3D 9 support" ON)
 option(USE_DX11 "Build with Direct3D 11 support" ON)
 option(LIBRETRO "Build libretro core" OFF)
 option(USE_OPENGL "Use OpenGL API" ON)
+
+# The standalone Arcade1Up APK has one game renderer. EGL is for ImGui only.
+set(FLYCAST_MALI_G52 OFF)
+if(ANDROID AND NOT LIBRETRO AND "arm" IN_LIST ARCHITECTURE)
+	set(FLYCAST_MALI_G52 ON)
+	set(USE_VULKAN OFF)
+	set(USE_OPENGL ON)
+endif()
 option(USE_VIDEOCORE "RPI: use the legacy Broadcom GLES libraries" OFF)
 option(USE_ALSA "Build with ALSA support" ON)
 option(USE_LIBAO "Build with AO support" ON)

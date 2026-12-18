@@ -1,3 +1,5 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
+#include "cabinet.h"
 /*
 	Copyright 2026 flyinghead
 
@@ -20,6 +22,7 @@
 #include "jni_util.h"
 #include "wsi/context.h"
 #include "cfg/option.h"
+#include "ui/gui.h"
 #include <swappy/swappyVk.h>
 
 #ifdef SWAPPY
@@ -44,6 +47,10 @@ void setQueueFamilyIndex(bool googleTimingSupported, vk::Device device, vk::Queu
 
 static void activate(bool enable)
 {
+	// Game loading resets options to defaults before applying the saved
+	// settings. Avoid creating a Java display manager for transient pacing.
+	if (enable && gui_state == GuiState::Loading)
+		return;
 	if (enabled == enable)
 		return;
 	enabled = enable;
@@ -106,6 +113,7 @@ void setSwapInterval(int i) {
 
 vk::Result present(vk::Queue queue, const vk::PresentInfoKHR& presentInfo)
 {
+	CAB_TIME(swapUs);
 	activate(config::FramePacing);
 
 	if (!swappyAvailable)

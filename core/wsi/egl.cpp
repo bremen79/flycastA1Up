@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
     Created on: Oct 18, 2019
 
@@ -28,7 +29,11 @@
 #include <android/native_window.h> // requires ndk r5 or newer
 #endif
 
-#ifndef SWAPPY
+#ifdef FLYCAST_MALI_G52
+#include "cabinet.h"
+#endif
+
+#if !defined(SWAPPY) || defined(FLYCAST_MALI_G52)
 void EGLGraphicsContext::Create(void *window, void *display)
 {
 	new EGLGraphicsContext(window, display);
@@ -205,13 +210,21 @@ void EGLGraphicsContext::term()
 
 void EGLGraphicsContext::swap()
 {
+#ifdef FLYCAST_MALI_G52
+	CAB_TIME(swapUs);
+#else
 	do_swap_automation();
 	changeSwapInterval();
+#endif
 	eglSwapBuffers(display, surface);
 }
 
 void EGLGraphicsContext::changeSwapInterval()
 {
+#ifdef FLYCAST_MALI_G52
+	// EGL presents only the menu. Set its interval once at surface creation.
+	eglSwapInterval(display, 1);
+#else
 	if (!gameSwapIntervalChanged && swapOnVSync == (!settings.input.fastForwardMode && config::VSync))
 		return;
 	swapOnVSync = (!settings.input.fastForwardMode && config::VSync);
@@ -226,5 +239,6 @@ void EGLGraphicsContext::changeSwapInterval()
 		INFO_LOG(RENDERER, "Swap interval changed to %d (max %d)", currentSwapInterval, maxSwapInterval);
 	}
 	eglSwapInterval(display, std::min(currentSwapInterval, maxSwapInterval));
+#endif
 }
 #endif // USE_EGL

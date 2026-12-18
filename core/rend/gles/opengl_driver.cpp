@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
 	Copyright 2021 flyinghead
 
@@ -22,6 +23,10 @@
 #include "glcache.h"
 #include "gles.h"
 #include "hw/pvr/Renderer_if.h"
+#ifdef FLYCAST_MALI_G52
+#include "hw/pvr/shared_geometry.h"
+GLCache glcache;
+#endif
 
 #ifndef GL_CLAMP_TO_BORDER
 #define GL_CLAMP_TO_BORDER 0x812D
@@ -32,6 +37,12 @@
 
 OpenGLDriver::OpenGLDriver()
 {
+#ifdef FLYCAST_MALI_G52
+	// The native game renderer never initializes the GL state cache.
+	// Invalidate it for every new menu context, including surface resize.
+	if (shared_geometry::nativeMali())
+		glcache.EnableCache();
+#endif
 	ImGui_ImplOpenGL3_Init();
 }
 
@@ -44,6 +55,10 @@ OpenGLDriver::~OpenGLDriver()
 	if (!texIds.empty())
 		glcache.DeleteTextures(texIds.size(), &texIds[0]);
 	ImGui_ImplOpenGL3_Shutdown();
+#ifdef FLYCAST_MALI_G52
+	if (shared_geometry::nativeMali())
+		glcache.Reset();
+#endif
 }
 
 void OpenGLDriver::newFrame()
@@ -53,15 +68,29 @@ void OpenGLDriver::newFrame()
 
 void OpenGLDriver::renderDrawData(ImDrawData* drawData, bool gui_open)
 {
+#ifdef FLYCAST_MALI_G52
+	if (!gui_open)
+		return;
+#endif
 	if (gui_open)
 	{
+#ifdef FLYCAST_MALI_G52
+		// Release the native queue before GL acquires a menu buffer.
+		const bool native = renderer && shared_geometry::nativeMali();
+		if (native)
+			renderer->RenderLastFrame();
+#endif
 #ifndef TARGET_IPHONE
 		glBindFramebuffer(GL_FRAMEBUFFER, 0);
 #endif
 		glcache.Disable(GL_SCISSOR_TEST);
 		glcache.ClearColor(0, 0, 0, 0);
 		glClear(GL_COLOR_BUFFER_BIT);
+#ifdef FLYCAST_MALI_G52
+		if (!native && renderer != nullptr)
+#else
 		if (renderer != nullptr)
+#endif
 			renderer->RenderLastFrame();
 	}
 	ImGui_ImplOpenGL3_RenderDrawData(drawData);
@@ -91,6 +120,7 @@ ImTextureID OpenGLDriver::updateTexture(const std::string& name, const u8 *data,
 		glcache.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
 		glcache.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 	}
+#ifndef FLYCAST_MALI_G52
     if (gl.border_clamp_supported)
 	{
 		float color[] = { 0.0f, 0.0f, 0.0f, 0.0f };
@@ -99,6 +129,7 @@ ImTextureID OpenGLDriver::updateTexture(const std::string& name, const u8 *data,
 		glcache.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER);
 	}
 	else
+#endif
 	{
 		glcache.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 		glcache.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);

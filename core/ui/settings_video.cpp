@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
 	Copyright 2025 flyinghead
 
@@ -19,16 +20,27 @@
 #include "settings.h"
 #include "gui.h"
 #include "wsi/context.h"
+#ifdef FLYCAST_MALI_G52
+#include "rend/mali/pixel_option.h"
+#endif
 
+#ifndef FLYCAST_MALI_G52
 enum RenderAPI {
 	OpenGL,
 	Vulkan,
 	DirectX9,
 	DirectX11
 };
+#endif
 
 void gui_settings_video()
 {
+	const float innerSpacing = ImGui::GetStyle().ItemInnerSpacing.x;
+#ifdef FLYCAST_MALI_G52
+	bool perPixel = false;
+	header("Native Mali-G52");
+	ImGui::TextUnformatted("Game resolution 640 x 480");
+#else
 	int renderApi;
 	bool perPixel;
 	switch (config::RendererType)
@@ -79,7 +91,6 @@ void gui_settings_video()
 		#endif
 			;
 
-    float innerSpacing = ImGui::GetStyle().ItemInnerSpacing.x;
 	if (apiCount > 1)
 	{
 		header(T("Graphics API"));
@@ -113,10 +124,21 @@ void gui_settings_video()
 			ImGui::Columns(1, nullptr, false);
     	}
     }
-    header(T("Transparent Sorting"));
+
+#endif
+	header(T("Transparent Sorting"));
     {
+#ifdef FLYCAST_MALI_G52
+		constexpr bool has_per_pixel = true;
+		int renderer = config::AutomaticSorting ? 4 : config::ReferencePixelOrder ? 3
+				: config::AdaptivePixelOrder ? 2 : config::PerStripSorting ? 1 : 0;
+		ImGui::RadioButton(T("Automatically set"), &renderer, 4);
+		ImGui::SameLine();
+		ShowHelpMarker(T("NAOMI 2 uses Per Strip with Fast geometry. NAOMI 1 uses Per Triangle. Other systems keep the manual sorting mode."));
+#else
 		const bool has_per_pixel = GraphicsContext::Instance()->hasPerPixel();
-    	int renderer = perPixel ? 2 : config::PerStripSorting ? 1 : 0;
+		int renderer = perPixel ? 2 : config::PerStripSorting ? 1 : 0;
+#endif
     	ImGui::Columns(has_per_pixel ? 3 : 2, "renderers", false);
     	ImGui::RadioButton(T("Per Triangle"), &renderer, 0);
         ImGui::SameLine();
@@ -128,30 +150,104 @@ void gui_settings_video()
         if (has_per_pixel)
         {
         	ImGui::NextColumn();
+#ifdef FLYCAST_MALI_G52
+			ImGui::RadioButton(T("Adaptive Per Pixel"), &renderer, 2);
+			ImGui::SameLine();
+			ShowHelpMarker(T("Experimental for NAOMI 1. Sorts intersecting surfaces per pixel when possible. Falls back to Per Triangle for complex scenes."));
+#else
         	ImGui::RadioButton(T("Per Pixel"), &renderer, 2);
         	ImGui::SameLine();
         	ShowHelpMarker(T("Sort transparent polygons per pixel. Slower but accurate"));
+#endif
         }
     	ImGui::Columns(1, nullptr, false);
+#ifdef FLYCAST_MALI_G52
+		ImGui::RadioButton(T("Per Pixel Reference"), &renderer, 3);
+		ImGui::SameLine();
+		ShowHelpMarker(T("NAOMI 1 only. Sort transparent triangles at every pixel. Very slow. Uses native blending."));
+		if ((renderer == 4) != config::AutomaticSorting.get())
+			config::AutomaticSorting.set(renderer == 4);
+		if ((renderer == 3) != config::ReferencePixelOrder.get())
+			config::ReferencePixelOrder.set(renderer == 3);
+		if ((renderer == 2) != config::AdaptivePixelOrder.get())
+			config::AdaptivePixelOrder.set(renderer == 2);
+		if (renderer == 2)
+			ImGui::TextWrapped("%s", config::PerStripSorting
+					? T("Experimental for NAOMI 1. Other systems use Per Strip.")
+					: T("Experimental for NAOMI 1. Other systems use Per Triangle."));
+#endif
     	switch (renderer)
     	{
     	case 0:
     		perPixel = false;
     		config::PerStripSorting.set(false);
+#ifdef FLYCAST_MALI_G52
+			config::FastGeometry.set(false);
+#endif
     		break;
     	case 1:
     		perPixel = false;
     		config::PerStripSorting.set(true);
     		break;
     	case 2:
+#ifndef FLYCAST_MALI_G52
     		perPixel = true;
+#endif
     		break;
     	}
     }
 	ImGui::Spacing();
 
+#ifdef __ANDROID__
+	header(T("NAOMI 2 Geometry"));
+#ifdef FLYCAST_MALI_G52
+	const bool automatic = config::AutomaticSorting;
+	ImGui::BeginDisabled(automatic);
+	int mode = automatic || config::FastGeometry ? 1 : 0;
+#else
+	int mode = config::FastGeometry ? 1 : 0;
+#endif
+	ImGui::RadioButton(T("Standard"), &mode, 0);
+	ImGui::SameLine();
+	ImGui::RadioButton(T("Fast"), &mode, 1);
+	ImGui::SameLine();
+#ifdef FLYCAST_MALI_G52
+	ShowHelpMarker(T("Fast uses Per Strip sorting and may change clipping or shading."));
+#else
+	ShowHelpMarker(T("Fast may change clipping, shading and transparency order. Requires threaded Vulkan, Per Strip sorting and offline play with framebuffer emulation and texture readback off."));
+#endif
+#ifdef FLYCAST_MALI_G52
+	ImGui::EndDisabled();
+	if (!automatic && mode != (config::FastGeometry ? 1 : 0))
+#else
+	if (mode != (config::FastGeometry ? 1 : 0))
+#endif
+	{
+		config::FastGeometry.set(mode == 1);
+#ifdef FLYCAST_MALI_G52
+		if (mode == 1)
+			config::PerStripSorting.set(true);
+#endif
+	}
+	ImGui::Spacing();
+#endif
+#ifdef FLYCAST_MALI_G52
+	header(T("CRT display"));
+	OptionCheckbox(T("zfast-crt"), config::CRT, T("Simulate an arcade monitor at 1280 × 960. Game rendering stays at 640 × 480."));
+	if (config::CRT)
+	{
+		OptionSlider(T("Dark scanlines (tenths)"), config::CRTScanLow, 0, 100, T("Low-luminance beam coefficient, in tenths."), "%d");
+		OptionSlider(T("Bright scanlines"), config::CRTScanHigh, 0, 50, T("High-luminance beam coefficient."), "%d");
+		OptionSlider(T("Dark pixel brightness"), config::CRTBoost, 50, 150, T("Brightness boost for darker colors."), "%d%%");
+		OptionSlider(T("Aperture mask"), config::CRTMask, 0, 100, T("Darken alternate columns."), "%d%%");
+		OptionSlider(T("Mask and scanline fade"), config::CRTFade, 0, 100, T("Reduce the effect in brighter areas."), "%d%%");
+		OptionSlider(T("Horizontal sharpness"), config::CRTSharpness, 0, 100, T("Higher values reduce horizontal blur."), "%d%%");
+	}
+	ImGui::Spacing();
+#endif
     header(T("Rendering Options"));
     {
+#ifndef FLYCAST_MALI_G52
         const std::array<float, 13> scalings{ 0.5f, 1.f, 1.5f, 2.f, 2.5f, 3.f, 4.f, 4.5f, 5.f, 6.f, 7.f, 8.f, 9.f };
         const std::array<std::string, 13> scalingsText{ T("Half"), T("Native"), "x1.5", "x2", "x2.5", "x3", "x4", "x4.5", "x5", "x6", "x7", "x8", "x9" };
         std::array<int, scalings.size()> vres;
@@ -222,6 +318,7 @@ void gui_settings_video()
     	OptionCheckbox(T("Full Framebuffer Emulation"), config::EmulateFramebuffer,
     			T("Fully accurate VRAM framebuffer emulation. Helps games that directly access the framebuffer for special effects. "
     			"Very slow and incompatible with upscaling and wide screen."));
+#endif
 		{
 			DisabledScope scope(game_started);
 			OptionCheckbox(T("Load Custom Textures"), config::CustomTextures,
@@ -235,6 +332,7 @@ void gui_settings_video()
 			ImGui::Unindent();
 		}
     }
+#ifndef FLYCAST_MALI_G52
 	ImGui::Spacing();
     header(T("Aspect Ratio"));
     {
@@ -254,6 +352,7 @@ void gui_settings_video()
     			T("Stretch the screen horizontally"), "%d%%");
     	OptionCheckbox(T("Rotate Screen 90°"), config::Rotate90, T("Rotate the screen 90° counterclockwise"));
     }
+#endif
 	if (perPixel)
 	{
 		ImGui::Spacing();
@@ -314,7 +413,11 @@ void gui_settings_video()
     	ImGui::NextColumn();
     	OptionRadioButton(T("Normal"), config::AutoSkipFrame, 1, T("Skip a frame when the GPU and CPU are both running slow"));
     	ImGui::NextColumn();
+#ifdef __ANDROID__
+		OptionRadioButton(T("Maximum"), config::AutoSkipFrame, 2, T("Skip a screen frame when emulation falls behind or the renderer is busy. Always draw the next eligible frame."));
+#else
     	OptionRadioButton(T("Maximum"), config::AutoSkipFrame, 2, T("Skip a frame when the GPU is running slow"));
+#endif
     	ImGui::Columns(1, nullptr, false);
 
     	OptionArrowButtons(T("Frame Skipping"), config::SkipFrame, 0, 6,
@@ -328,8 +431,10 @@ void gui_settings_video()
     {
     	OptionCheckbox(T("Delay Frame Swapping"), config::DelayFrameSwapping,
     			T("Useful to avoid flashing screen or glitchy videos. Not recommended on slow platforms"));
+#ifndef FLYCAST_MALI_G52
     	OptionCheckbox(T("Fix Upscale Bleeding Edge"), config::FixUpscaleBleedingEdge,
     			T("Helps with texture bleeding case when upscaling. Disabling it can help if pixels are warping when upscaling in 2D games (MVC2, CVS, KOF, etc.)"));
+#endif
     	OptionCheckbox(T("Native Depth Interpolation"), config::NativeDepthInterpolation,
     			T("Helps with texture corruption and depth issues on AMD GPUs. Can also help Intel GPUs in some cases."));
     	OptionCheckbox(T("Copy Rendered Textures to VRAM"), config::RenderToTextureBuffer,
@@ -420,6 +525,7 @@ void gui_settings_video()
 	}
 #endif
 
+#ifndef FLYCAST_MALI_G52
     switch (renderApi)
     {
     case OpenGL:
@@ -435,4 +541,5 @@ void gui_settings_video()
     	config::RendererType = perPixel ? RenderType::DirectX11_OIT : RenderType::DirectX11;
     	break;
     }
+#endif
 }

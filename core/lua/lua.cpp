@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
 	Copyright 2021 flyinghead
 
@@ -180,8 +181,10 @@ CONFIG_ACCESSORS(ThreadedRendering)
 // Audio
 CONFIG_ACCESSORS(DSPEnabled)
 CONFIG_ACCESSORS(AudioBufferSize)
+#ifndef FLYCAST_MALI_G52
 CONFIG_ACCESSORS(AutoLatency)
 CONFIG_ACCESSORS(AudioBackend)
+#endif
 CONFIG_ACCESSORS(AudioVolume)
 
 // Advanced
@@ -529,8 +532,10 @@ static void luaRegister(lua_State *L)
 				.beginNamespace("audio")
 					CONFIG_PROPERTY(DSPEnabled, bool)
 					CONFIG_PROPERTY(AudioBufferSize, int)
+#ifndef FLYCAST_MALI_G52
 					CONFIG_PROPERTY(AutoLatency, bool)
 					CONFIG_PROPERTY(AudioBackend, std::string)
+#endif
 					CONFIG_PROPERTY(AudioVolume, int)
 				.endNamespace()
 

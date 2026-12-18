@@ -1,3 +1,5 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
+#include "cabinet.h"
 /*
 	Copyright 2026 flyinghead
 
@@ -20,7 +22,7 @@
 #include "wsi/egl.h"
 #include "cfg/option.h"
 #include "jni_util.h"
-#ifdef SWAPPY
+#if defined(SWAPPY) && !defined(FLYCAST_MALI_G52)
 
 #define __eglext_h_ 1	// avoid multiply defined errors
 #include <swappy/swappyGL.h>
@@ -84,6 +86,7 @@ void SwappyGLGC::activate(bool enable)
 
 void SwappyGLGC::swap()
 {
+	CAB_TIME(swapUs);
 	activate(config::FramePacing);
 	do_swap_automation();
 	changeSwapInterval();

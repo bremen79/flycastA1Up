@@ -1,3 +1,12 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
+#include "cabinet.h"
+#ifdef FLYCAST_MALI_G52
+#include "rend/mali/placement.h"
+#include "hw/pvr/shared_geometry.h"
+#endif
+#ifdef __ANDROID__
+#include <sys/resource.h>
+#endif
 /*
     Copyright 2021 flyinghead
 
@@ -686,6 +695,9 @@ void Emulator::loadGame(const char *path, LoadProgress *progress)
 		NetworkHandshake::init();
 		settings.input.fastForwardMode = false;
 		EventManager::event(Event::Start);
+#if defined(__ANDROID__) && FEAT_SHREC != DYNAREC_NONE
+		Sh4Recompiler::beginProfile(false);
+#endif
 		if (!settings.content.path.empty())
 		{
 #ifndef LIBRETRO
@@ -715,6 +727,9 @@ void Emulator::loadGame(const char *path, LoadProgress *progress)
 
 void Emulator::runInternal()
 {
+#ifdef FLYCAST_MALI_G52
+	struct JoinAudio { ~JoinAudio() { aica::joinAudio(); } } joinAudio;
+#endif
 	runner.init();
 	try {
 		if (singleStep)
@@ -736,6 +751,9 @@ void Emulator::runInternal()
 				resetRequested = false;
 
 				getSh4Executor()->Run();
+#ifdef FLYCAST_MALI_G52
+				aica::joinAudio();
+#endif
 
 				if (resetRequested)
 				{
@@ -881,6 +899,11 @@ void loadGameSpecificSettings()
 
 	// Reload per-game settings
 	config::Settings::instance().load(true);
+#ifdef FLYCAST_MALI_G52
+	// Profiles shared with other builds may request an incompatible target.
+	config::RenderResolution.override(480);
+	config::ThreadedRendering.override(true);
+#endif
 
 	if (config::GGPOEnable || settings.raHardcoreMode)
 		config::Sh4Clock.override(200);
@@ -929,6 +952,9 @@ void Emulator::loadstate(Deserializer& deser)
 	mmu_set_state();
 	getSh4Executor()->ResetCache();
 	EventManager::event(Event::LoadState);
+#if defined(__ANDROID__) && FEAT_SHREC != DYNAREC_NONE
+	Sh4Recompiler::beginProfile(true);
+#endif
 }
 
 void Emulator::setNetworkState(bool online)
@@ -1013,7 +1039,17 @@ void Emulator::start()
 		getSh4Executor()->Start();
 		threadResult = std::async(std::launch::async, [this] {
 				ThreadName _("Flycast-emu");
+#ifdef FLYCAST_MALI_G52
+				mali::Placement guest;
+				if (shared_geometry::nativeMali())
+					guest.apply(true);
+#endif
 				InitAudio();
+#ifdef __ANDROID__
+				// Prioritize the producer over background workers, below Android audio.
+				if (getpriority(PRIO_PROCESS, 0) > -8)
+					setpriority(PRIO_PROCESS, 0, -8);
+#endif
 
 				try {
 					while (state == Running || singleStep || stepRangeTo != 0)
@@ -1095,6 +1131,14 @@ bool Emulator::render()
 
 void Emulator::vblank()
 {
+#ifdef __ANDROID__
+	const auto guestUs = sh4_sched_now64() / (SH4_MAIN_CLOCK / 1000000);
+	cabinet::pace(guestUs, config::ThreadedRendering && !settings.input.fastForwardMode && !ggpo::active());
+	cabinet::vblank(guestUs);
+#if defined(__ANDROID__) && FEAT_SHREC != DYNAREC_NONE
+	Sh4Recompiler::profileVBlank();
+#endif
+#endif
 	EventManager::event(Event::VBlank);
 	runner.execTasks();
 	// Time out if a frame hasn't been rendered for 50 ms

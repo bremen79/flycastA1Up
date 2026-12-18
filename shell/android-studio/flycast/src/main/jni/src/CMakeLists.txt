@@ -1,3 +1,4 @@
+# FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 target_include_directories(${PROJECT_NAME} PRIVATE ./)
 target_sources(${PROJECT_NAME} PRIVATE
 			android_gamepad.h
@@ -10,4 +11,4 @@ target_sources(${PROJECT_NAME} PRIVATE
 			i18n.cpp
 			jni_util.h
 			swappygl.cpp
-			swappyvk.cpp)
+			$<$<BOOL:${USE_VULKAN}>:swappyvk.cpp>)

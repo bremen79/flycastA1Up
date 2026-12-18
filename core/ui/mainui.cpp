@@ -1,3 +1,5 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
+#include "cabinet.h"
 /*
 	Copyright 2020 flyinghead
 
@@ -60,8 +62,10 @@ bool mainui_rend_frame()
 		try {
 			if (!emu.render())
 				return false;
+#ifndef FLYCAST_MALI_G52
 			if (config::ProfilerEnabled && config::ProfilerDrawToGUI)
 				gui_display_profiler();
+#endif
 		} catch (const RendererException& e) {
 			gui_error(i18n::Ts("Renderer error:") + "\n" + e.what() + "\n\n"
 					+ i18n::Ts("The game has been paused but it is recommended to restart Flycast"));
@@ -84,7 +88,11 @@ void mainui_init()
 {
 	if (!rend_init_renderer()) {
 		ERROR_LOG(RENDERER, "Renderer initialization failed");
+#ifdef FLYCAST_MALI_G52
+		gui_error("Native Mali-G52 initialization failed.");
+#else
 		gui_error(i18n::T("Renderer initialization failed.\nPlease select a different graphics API"));
+#endif
 	}
 }
 
@@ -108,6 +116,9 @@ void mainui_loop(bool forceStart)
 		if (mainui_rend_frame() && imguiDriver != nullptr)
 		{
 			try {
+#ifdef __ANDROID__
+				cabinet::PresentScope presenting;
+#endif
 				imguiDriver->present();
 			} catch (const FlycastException& e) {
 				forceReinit = true;
