@@ -115,8 +115,10 @@ static void gui_settings_advanced()
 		ImGui::Indent();
 		{
 			DisabledScope scope(!config::DumpTextures.get());
+#ifndef FLYCAST_MALI_G52
 			OptionCheckbox(T("Dump Replaced Textures"), config::DumpReplacedTextures,
 					T("Always dump textures that are already replaced by custom textures"));
+#endif
 			OptionCheckbox(T("Discard Video and Animated Textures"), config::DumpUniqueTextures,
 					T("Skip dumping video (YUV) and already updated textures"));
 		}

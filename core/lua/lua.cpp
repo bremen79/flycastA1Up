@@ -158,7 +158,9 @@ CONFIG_ACCESSORS(ModifierVolumes)
 CONFIG_ACCESSORS(TextureUpscale)
 CONFIG_ACCESSORS(MaxFilteredTextureSize)
 CONFIG_ACCESSORS(ExtraDepthScale)
+#ifndef FLYCAST_MALI_G52
 CONFIG_ACCESSORS(CustomTextures)
+#endif
 CONFIG_ACCESSORS(DumpTextures)
 CONFIG_ACCESSORS(ScreenStretching)
 CONFIG_ACCESSORS(Fog)
@@ -512,7 +514,9 @@ static void luaRegister(lua_State *L)
 					CONFIG_PROPERTY(TextureUpscale, int)
 					CONFIG_PROPERTY(MaxFilteredTextureSize, int)
 					CONFIG_PROPERTY(ExtraDepthScale, float)
+#ifndef FLYCAST_MALI_G52
 					CONFIG_PROPERTY(CustomTextures, bool)
+#endif
 					CONFIG_PROPERTY(DumpTextures, bool)
 					CONFIG_PROPERTY(ScreenStretching, int)
 					CONFIG_PROPERTY(Fog, bool)

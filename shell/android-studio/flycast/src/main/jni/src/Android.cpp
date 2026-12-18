@@ -371,7 +371,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_flycast_emulator_emu_JNIdc_postRestor
 		// Clear all paths since we need to ask permission again
 		config::ContentPath.get().clear();
 		config::BiosPath.get().clear();
+#ifndef FLYCAST_MALI_G52
 		config::TexturePath.get().clear();
+#endif
 		config::Settings::instance().save();
 	}
 }

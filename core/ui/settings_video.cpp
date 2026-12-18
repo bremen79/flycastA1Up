@@ -245,9 +245,9 @@ void gui_settings_video()
 	}
 	ImGui::Spacing();
 #endif
+#ifndef FLYCAST_MALI_G52
     header(T("Rendering Options"));
     {
-#ifndef FLYCAST_MALI_G52
         const std::array<float, 13> scalings{ 0.5f, 1.f, 1.5f, 2.f, 2.5f, 3.f, 4.f, 4.5f, 5.f, 6.f, 7.f, 8.f, 9.f };
         const std::array<std::string, 13> scalingsText{ T("Half"), T("Native"), "x1.5", "x2", "x2.5", "x3", "x4", "x4.5", "x5", "x6", "x7", "x8", "x9" };
         std::array<int, scalings.size()> vres;
@@ -318,7 +318,6 @@ void gui_settings_video()
     	OptionCheckbox(T("Full Framebuffer Emulation"), config::EmulateFramebuffer,
     			T("Fully accurate VRAM framebuffer emulation. Helps games that directly access the framebuffer for special effects. "
     			"Very slow and incompatible with upscaling and wide screen."));
-#endif
 		{
 			DisabledScope scope(game_started);
 			OptionCheckbox(T("Load Custom Textures"), config::CustomTextures,
@@ -332,7 +331,6 @@ void gui_settings_video()
 			ImGui::Unindent();
 		}
     }
-#ifndef FLYCAST_MALI_G52
 	ImGui::Spacing();
     header(T("Aspect Ratio"));
     {

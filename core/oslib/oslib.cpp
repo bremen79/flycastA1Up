@@ -265,6 +265,7 @@ std::string getShaderCachePath(const std::string& filename)
 #endif
 }
 
+#ifndef FLYCAST_MALI_G52
 std::string getTextureLoadPath(const std::string& gameId)
 {
 	if (gameId.length() == 0)
@@ -299,6 +300,7 @@ std::string getTextureLoadPath(const std::string& gameId)
 	// Fall back to default location
 	return get_readonly_data_path("textures/" + gameId) + "/";
 }
+#endif
 
 std::string getTextureDumpPath()
 {

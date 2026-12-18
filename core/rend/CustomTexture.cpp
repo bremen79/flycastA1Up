@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
 	 Copyright 2018 flyinghead
  
@@ -36,6 +37,7 @@
 
 CustomTexture custom_texture;
 
+#ifndef FLYCAST_MALI_G52
 class CustomTextureSource : public BaseCustomTextureSource
 {
 public:
@@ -130,6 +132,7 @@ bool CustomTextureSource::isTextureReplaced(u32 hash)
 {
 	return texture_map.count(hash);
 }
+#endif
 
 void CustomTexture::loadTexture(BaseTextureCacheData *texture)
 {
@@ -176,6 +179,7 @@ bool CustomTexture::init()
 		pending_preloads = 0;
 		initialized = true;
 
+#ifndef FLYCAST_MALI_G52
 		std::string game_id = getGameId();
 		if (game_id.length() > 0)
 		{
@@ -183,6 +187,7 @@ bool CustomTexture::init()
 			// Add your source after the default `CustomTextureSource`(data/textures/<game id> folder), so end-users can override your textures.
 			addSource(std::make_unique<CustomTextureSource>(game_id));
 		}
+#endif
 	}
 
 	return loaderThread != nullptr;
@@ -320,8 +325,10 @@ void CustomTexture::dumpTexture(BaseTextureCacheData* texture, int w, int h, voi
 	if (config::DumpUniqueTextures && (texture->Updates > 1 || texture->tcw.PixelFmt == PixelYUV))
 		return;
 
+#ifndef FLYCAST_MALI_G52
 	if (!config::DumpReplacedTextures.get() && isTextureReplaced(texture))
 		return;
+#endif
 
 	std::string base_dump_dir = hostfs::getTextureDumpPath();
 	if (!file_exists(base_dump_dir))

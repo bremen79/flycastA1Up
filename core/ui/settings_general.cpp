@@ -481,9 +481,11 @@ void gui_settings_general()
     ImGui::Spacing();
 #endif
 
+#ifndef FLYCAST_MALI_G52
     managePathList(T("Texture Pack Folders"), T("Select a texture pack folder"), config::TexturePath.get(),
     		T("Folders containing textures/<gameId> or <gameId> under a textures subfolder"));
     ImGui::Spacing();
+#endif
 
 #if !defined(__ANDROID__)
     manageSinglePath(T("Texture Dump Folder"), T("Select the texture dump folder"), config::TextureDumpPath,
