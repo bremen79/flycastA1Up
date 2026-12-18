@@ -1,107 +1,21 @@
-# Flycast
+# FlycastA1Up
 
-[![Android CI](https://github.com/flyinghead/flycast/actions/workflows/android.yml/badge.svg)](https://github.com/flyinghead/flycast/actions/workflows/android.yml)
-[![C/C++ CI](https://github.com/flyinghead/flycast/actions/workflows/c-cpp.yml/badge.svg)](https://github.com/flyinghead/flycast/actions/workflows/c-cpp.yml)
-[![Nintendo Switch CI](https://github.com/flyinghead/flycast/actions/workflows/switch.yml/badge.svg)](https://github.com/flyinghead/flycast/actions/workflows/switch.yml)
-[![Windows UWP CI](https://github.com/flyinghead/flycast/actions/workflows/uwp.yml/badge.svg)](https://github.com/flyinghead/flycast/actions/workflows/uwp.yml)
-[![BSD CI](https://github.com/flyinghead/flycast/actions/workflows/bsd.yml/badge.svg)](https://github.com/flyinghead/flycast/actions/workflows/bsd.yml)
+FlycastA1Up is an independent fork of [Flycast](https://github.com/flyinghead/flycast) for the Android-based **Arcade1Up Yoga Flame** cabinet. It targets the cabinet’s 32-bit ARM environment and Mali-G52 GPU.
 
-<img src="shell/linux/flycast.png" alt="flycast logo" width="150"/>
+## Getting started
 
-[**Flycast**](https://www.flyca.st) is a multi-platform Sega Dreamcast, Naomi, Naomi 2, and Atomiswave emulator derived from [**reicast**](https://github.com/skmp/reicast-emulator).
+1. Install the APK on your cabinet and open **FlycastA1Up**.
+2. Allow storage access and add your games folder under **Settings → General → Content Location**.
+3. Check **Settings → Controls**. In menus, move the joystick to navigate, press **A** to select and **B** to go back. You can change gameplay controls separately.
 
-You can find some basic information on our [**website**](https://www.flyca.st). Details about configuration and supported features can be found on [**TheArcadeStriker's flycast wiki**](https://github.com/TheArcadeStriker/flycast-wiki/wiki).
+The native Mali renderer runs games at 640 × 480. Choose **Automatically set** under video sorting for per-triangle sorting on NAOMI and fast per-strip rendering on NAOMI 2. Fast geometry can change clipping or shading. The optional **zfast-crt** filter adds scanlines and a display mask.
 
-Join us on our [**Discord server**](https://discord.gg/X8YWP8w) for a chat.
+Supply your own games and BIOS files.
 
-## Downloads ![android](https://flyinghead.github.io/flycast-builds/android.jpg) ![windows](https://flyinghead.github.io/flycast-builds/windows.png) ![linux](https://flyinghead.github.io/flycast-builds/ubuntu.png) ![apple](https://flyinghead.github.io/flycast-builds/apple.png) ![switch](https://flyinghead.github.io/flycast-builds/switch.png) ![xbox](https://flyinghead.github.io/flycast-builds/xbox.png)
+## Credits and license
 
-Get builds for your system from the [**builds page**](https://flyinghead.github.io/flycast-builds/) or [**GitHub Releases**](https://github.com/flyinghead/flycast/releases).
+**FlycastA1Up developer** — Francesco Orabona. Copyright © 2026 Francesco Orabona for the original contributions to this fork.
 
-- **Latest master builds:** regular builds from the `master` branch with recent fixes and updates.
-- **Nightly dev builds:** experimental builds with the latest features and changes.
-- **Stable tagged releases:** versioned release builds published on GitHub Releases.
+**Original Flycast** — [flyinghead and the Flycast contributors](https://github.com/flyinghead/flycast), building on [reicast](https://github.com/skmp/reicast-emulator). All existing copyrights and license notices remain in effect.
 
-Automated test results are available from the builds page as well.
-
-## Install
-
-### Android ![android](https://flyinghead.github.io/flycast-builds/android.jpg)
-
-&emsp;Install Flycast from [**Google Play**](https://play.google.com/store/apps/details?id=com.flycast.emulator).
-
-### Flatpak (Linux ![ubuntu logo](https://flyinghead.github.io/flycast-builds/ubuntu.png))
-
-1. [Set up Flatpak](https://www.flatpak.org/setup/).
-
-2. Install Flycast from [Flathub](https://flathub.org/apps/details/org.flycast.Flycast):
-
-&emsp;`flatpak install -y org.flycast.Flycast`
-
-3. Run Flycast:
-
-&emsp;`flatpak run org.flycast.Flycast`
-
-### Homebrew (macOS ![apple logo](https://flyinghead.github.io/flycast-builds/apple.png))
-
-1. [Set up Homebrew](https://brew.sh) or run `brew update` if already installed.
-
-2. Choose one channel:
-
-| Channel              | Install command                                         |
-| -------------------- | ------------------------------------------------------- |
-| Master (recommended) | `brew install --cask flyinghead/flycast/flycast@master` |
-| Stable               | `brew install --cask flyinghead/flycast/flycast`        |
-| Nightly dev          | `brew install --cask flyinghead/flycast/flycast@dev`    |
-
-3. Run Flycast from your Application folder
-
-&emsp;See the <a href="https://github.com/flyinghead/homebrew-flycast#readme">Flycast tap</a> for updating, uninstalling, and switching channels.
-
-### iOS
-
-&emsp;Due to persistent harassment from an iOS user, support for this platform has been dropped.
-
-### Xbox One/Series ![xbox logo](https://flyinghead.github.io/flycast-builds/xbox.png)
-
-&emsp;Grab the latest build from [**the builds page**](https://flyinghead.github.io/flycast-builds/), or the [**GitHub Actions**](https://github.com/flyinghead/flycast/actions/workflows/uwp.yml). Then install it using the **Xbox Device Portal**.
-
-## Build from source
-
-### macOS
-
-&emsp;Right-click the bootstrap script and choose **Open**:
-
-&emsp;`shell/apple/generate_xcode_project.command`
-
-### Windows
-
-&emsp;Double-click the bootstrap script:
-
-&emsp;`shell\windows\generate_vs_project.bat`
-
-### Linux
-
-#### Dependencies
-
-- **C/C++ compiler toolchain** (e.g. `gcc`/`g++`)
-- **CMake**
-- **make**
-- **libcurl** (development headers)
-- **libudev** (development headers)
-- **SDL2** (development headers)
-- **Graphics API**: Vulkan, OpenGL
-
-#### Build
-
-```
-$ git clone --recursive https://github.com/flyinghead/flycast.git
-$ cd flycast
-$ mkdir build && cd build
-$ cmake ..
-$ make
-```
-
-## Packaging status
-
-[![Packaging status](https://repology.org/badge/vertical-allrepos/flycast.svg)](https://repology.org/project/flycast/versions)
+[Copyright and licensing details](NOTICE.md) · [Upstream GPLv2 text](LICENSE) · [GPLv3 text](LICENSES/GPL-3.0.txt)

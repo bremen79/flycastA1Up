@@ -1,3 +1,4 @@
+// FlycastA1Up changes, 2026-12-18. Copyright (C) 2026 Francesco Orabona.
 /*
 	Copyright 2025 flyinghead
 
@@ -48,7 +49,15 @@ static void customDriverCallback(bool cancelled, std::string selection)
 
 void gui_settings_about()
 {
+#ifdef FLYCAST_MALI_G52
+    header("FlycastA1Up");
+    ImGui::TextUnformatted("Developer: Francesco Orabona");
+    ImGui::TextUnformatted("Fork contributions: Copyright (C) 2026 Francesco Orabona");
+    ImGui::TextWrapped("Based on Flycast by flyinghead and the Flycast contributors, derived from reicast.");
+    ImGui::TextWrapped("GNU GPL v2. See LICENSE and NOTICE.md in the APK assets for terms and credits. No warranty.");
+#else
     header("Flycast");
+#endif
     {
 		ImGui::Text(T("Version: %s"), GIT_VERSION);
 		ImGui::Text(T("Git Hash: %s"), GIT_HASH);
@@ -97,6 +106,10 @@ void gui_settings_about()
 #endif
     }
 	ImGui::Spacing();
+#ifdef FLYCAST_MALI_G52
+	header("Graphics");
+	ImGui::TextUnformatted("Native Mali-G52");
+#else
 	if (isOpenGL(config::RendererType))
 		header("OpenGL");
 	else if (isVulkan(config::RendererType))
@@ -162,5 +175,6 @@ void gui_settings_about()
 				return true;
 			}, true, "zip");
 	}
+#endif
 #endif
 }
